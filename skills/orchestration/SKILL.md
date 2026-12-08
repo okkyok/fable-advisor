@@ -94,7 +94,7 @@ a lane with `git worktree remove`, never a checkout on the main tree.
 
 | Result | Do |
 |---|---|
-| Codex unavailable (exit 3): quota, auth, network | Stop and report, with the reset time if given. Do not fail over to Claude silently — that spends the scarce quota exactly when the abundant one is gone. The user decides: wait, or authorise `failover-implementer`. |
+| Codex unavailable: quota, auth, network | `codex-lane.sh` already re-ran the lane once on Antigravity (`engine: agy`, Gemini 4 Hydrogen); treat its result like any lane's. Exit 3 means Antigravity was unavailable too: stop and report, with the reset time if given. Do not fail over to Claude silently — that spends the scarce quota exactly when the abundant one is gone. The user decides: wait, or authorise `failover-implementer`. |
 | Timeout (exit 4) | Resume the same lane against the same worktree with a `RESUME` block from the reported handoff. Do not change lanes. |
 | `need_tool` | Run that one operation yourself and hand the result back. The lane keeps the task. |
 | Acceptance failed (exit 6) or empty diff (exit 1) | A failed attempt. Re-route with `prior_failures` raised; the router escalates. |

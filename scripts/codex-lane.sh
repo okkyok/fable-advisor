@@ -16,6 +16,18 @@
 #                      [--model gpt-6.1-terra] [--effort low] [--repo <path>] [--timeout 570]
 #                      [--route-id <id from fable-route.py route>]
 #                      [--verify '<acceptance command>'] [--strict-scope] [--require-verify]
+#                      [--engine codex|agy]
+#
+# Antigravity failover: when codex is unavailable (the exit-3 cases below) and
+# FABLE_AGY_FAILOVER is on, `agy` and `sandbox-exec` are on PATH, the lane runs
+# once more with the same spec, scope and --verify on `--engine agy`
+# (FABLE_AGY_MODEL at FABLE_AGY_EFFORT: Gemini 4 Hydrogen by default) — the
+# unmodified Antigravity CLI in headless mode, which the Antigravity Additional
+# Terms §6 permit as a tool/subagent of another harness. It is not Claude, so no
+# Claude quota is spent. agy's own --sandbox does not keep writes inside the
+# worktree, so the whole agy process runs under sandbox-exec with writes denied
+# to $HOME and the repo (worktree, agy's state dirs and temp allowed). If agy is
+# unavailable too, the lane exits 3 as before.
 #
 # --files is the lane's expected scope. By default codex may also change a file
 # outside it when the objective needs it, provided its final message names the
@@ -71,7 +83,8 @@ here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 . "$here/fable-config.sh"
 
 SPEC="" FILES="" MODEL="$FABLE_CODEX_DEFAULT_MODEL" EFFORT="$FABLE_CODEX_DEFAULT_EFFORT" REPO="" TMO=570 ROUTE_ID=""
-VERIFY="" STRICT="" REQ=""
+VERIFY="" STRICT="" REQ="" ENGINE=codex
+ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
   case "$1" in
     --spec)    SPEC="$2"; shift 2 ;;
@@ -84,9 +97,14 @@ while [ $# -gt 0 ]; do
     --verify)  VERIFY="$2"; shift 2 ;;
     --strict-scope) STRICT=1; shift ;;
     --require-verify) REQ=1; shift ;;
+    --engine)  ENGINE="$2"; shift 2 ;;
     *) echo "unknown arg: $1" >&2; exit 5 ;;
   esac
 done
+case "$ENGINE" in
+  codex|agy) ;;
+  *) echo "--engine must be codex or agy (got '$ENGINE')" >&2; exit 5 ;;
+esac
 case "$ROUTE_ID" in
   *[!A-Za-z0-9_-]*) echo "--route-id must be the id fable-route.py printed (got '$ROUTE_ID')" >&2; exit 5 ;;
 esac
@@ -113,6 +131,16 @@ record_attempt() {
     ${N_GATES:+--gates "$N_GATES"} ${REQ:+--verify-required} >/dev/null 2>&1 || true
 }
 trap 'record_attempt $?' EXIT
+
+# Codex unavailable: record this attempt, then hand the same arguments to an agy
+# run (see the header). Returns only when the failover does not apply.
+agy_failover() {
+  [ "$ENGINE" = codex ] && [ "$FABLE_AGY_FAILOVER" = on ] || return 0
+  command -v agy >/dev/null 2>&1 && command -v sandbox-exec >/dev/null 2>&1 || return 0
+  echo "codex unavailable ($WHY) — failing over to Antigravity $FABLE_AGY_MODEL/$FABLE_AGY_EFFORT" >&2
+  LANE_STATUS=unavailable; record_attempt 3; trap - EXIT
+  exec "$0" "${ORIG_ARGS[@]}" --engine agy --model "$FABLE_AGY_MODEL" --effort "$FABLE_AGY_EFFORT"
+}
 [ -f "$SPEC" ] || { echo "--spec must be a readable file" >&2; exit 5; }
 [ -n "$FILES" ] || { echo "--files is required: the lane's expected scope" >&2; exit 5; }
 if [ -n "$REQ" ] && [ -z "$VERIFY" ]; then
@@ -131,6 +159,8 @@ case "$EFFORT" in
   low|medium|high|xhigh|max) ;;
   *) echo "--effort must be one of low|medium|high|xhigh|max (got '$EFFORT')" >&2; exit 5 ;;
 esac
+# agy names a model per effort (gemini-4-hydrogen-high); its top tier is xhigh.
+[ "$ENGINE" = codex ] || [ "$EFFORT" != max ] || { echo "--engine agy: effort max does not exist; use xhigh" >&2; exit 5; }
 case "$MODEL" in
   ""|*[!A-Za-z0-9._-]*) echo "--model must be a plain model slug (got '$MODEL')" >&2; exit 5 ;;
 esac
@@ -166,11 +196,20 @@ if [ -n "$UNROUTED" ] && [ "$ledger_off" != off ]; then
 fi
 
 # Unavailable is a routing fact for the caller, reported before any worktree exists.
-command -v codex >/dev/null 2>&1 || {
-  WHY="codex not found on PATH"
-  echo; echo "LANE REPORT"; echo "  status:   unavailable — codex not found on PATH"
-  echo "  model:    $MODEL"; echo "  effort:   $EFFORT"
-  exit 3; }
+if [ "$ENGINE" = codex ]; then
+  command -v codex >/dev/null 2>&1 || {
+    WHY="codex not found on PATH"
+    agy_failover
+    echo; echo "LANE REPORT"; echo "  status:   unavailable — codex not found on PATH"
+    echo "  model:    $MODEL"; echo "  effort:   $EFFORT"
+    exit 3; }
+else
+  command -v agy >/dev/null 2>&1 && command -v sandbox-exec >/dev/null 2>&1 || {
+    WHY="agy or sandbox-exec not found on PATH"
+    echo; echo "LANE REPORT"; echo "  status:   unavailable — $WHY"
+    echo "  engine:   agy"; echo "  model:    $MODEL"; echo "  effort:   $EFFORT"
+    exit 3; }
+fi
 
 # --- locate the repo from the first spec'd file, unless told -------------------
 if [ -z "$REPO" ]; then
@@ -337,14 +376,31 @@ CMD=(env -u OPENAI_API_KEY codex exec
 # $FINAL) and the report, not the transcript — every line of it is context the
 # supervising agent pays for. So both streams go to a log beside the worktree and
 # only the tail is replayed.
+if [ "$ENGINE" = agy ]; then
+  # agy takes the prompt as an argument, prints its final message on stdout and
+  # writes where it likes: sandbox-exec denies writes to $HOME and the repo
+  # (later rules win, so the worktree, its git admin dir and agy's own state
+  # stay writable). Paths are resolved: the kernel sees /private/var, not /var.
+  rp() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"; }
+  H=$(rp "$HOME") R=$(rp "$REPO") W=$(rp "$WT") G=$(git -C "$WT" rev-parse --absolute-git-dir 2>/dev/null || true)
+  SB="(version 1)(allow default)(deny file-write* (subpath \"$H\") (subpath \"$R\"))"
+  SB="$SB(allow file-write* (subpath \"$H/.gemini\") (subpath \"$H/Library\") (subpath \"$H/.cache\") (subpath \"$H/.config\") (subpath \"$W\")${G:+ (subpath \"$(rp "$G")\")})"
+  CMD=(sandbox-exec -p "$SB" agy --model "$MODEL-$EFFORT" --dangerously-skip-permissions
+       --output-format text -p "$(cat "$PROMPT")")
+fi
+
 set +e
-if [ -n "$T" ]; then
+if [ "$ENGINE" = agy ]; then
+  ( cd "$WT" && ${T:+"$T" -k 10 "$TMO"} "${CMD[@]}" </dev/null >"$FINAL" 2>"$ERRLOG" )
+elif [ -n "$T" ]; then
   "$T" -k 10 "$TMO" "${CMD[@]}" < "$PROMPT" >"$ERRLOG" 2>&1
 else
   "${CMD[@]}" < "$PROMPT" >"$ERRLOG" 2>&1
 fi
 rc=$?
 set -e
+# agy's final message is stdout; an empty one is no final message at all.
+[ "$ENGINE" = codex ] || [ -s "$FINAL" ] || rm -f "$FINAL"
 tail -n 20 "$ERRLOG" >&2 2>/dev/null || true
 
 [ -f "$FINAL" ] && cat "$FINAL"
@@ -364,10 +420,11 @@ if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     cause=$(printf '%s' "$cause" | sed 's/^[0-9T:.Z-]* *//' | cut -c1-160)
     WHY="network: codex could not reach the API — $cause"
     LANE_STATUS=unavailable
+    cleanup
+    agy_failover
     echo; echo "LANE REPORT"; echo "  status:   unavailable — $WHY"
     echo "  model:    $MODEL"; echo "  effort:   $EFFORT"; echo "  rc:       $rc (killed after ${TMO}s)"
     echo "  log:      $ERRLOG   (kept as evidence)"
-    cleanup
     exit 3
   fi
   applicable=$(lane_touched | grep -Fx -f <(printf '%s\n' "$allowed") | csv || true)
@@ -375,6 +432,7 @@ if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
   detect_gates
   write_meta   # so apply still guards conflicts, scope and a required verification
   echo; echo "LANE REPORT"; echo "  status:   timeout after ${TMO}s"
+  [ "$ENGINE" = codex ] || echo "  engine:   agy (Antigravity failover)"
   echo "  model:    $MODEL"; echo "  effort:   $EFFORT"
   echo "  worktree: $WT   (kept — resume this lane against it)"
   [ -z "$gates" ] || { echo "  QUALITY GATES (changed so far):"; printf '%s' "$gates" | sed '/^$/d; s/^/    /'; }
@@ -401,16 +459,21 @@ fi
 # caller stops and reports instead of retrying or failing over.
 # Only codex's own error lines near the end count: the transcript also echoes the
 # prompt, and a spec about "authentication" or "rate limits" is not an outage.
-if [ "$rc" -ne 0 ] && [ -z "$touched" ]; then
+# agy gets the prompt as an argument and logs only stderr, which never echoes it,
+# so every line counts — and agy can exit 0 having done nothing.
+errline='^[[:space:]]*(\[[^]]*\][[:space:]]*)?([a-z_-]+[[:space:]])?(error|fatal):'
+[ "$ENGINE" = codex ] || errline='.'
+if { [ "$rc" -ne 0 ] || [ "$ENGINE" = agy ]; } && [ -z "$touched" ]; then
   why=$(tail -n 40 "$ERRLOG" 2>/dev/null \
-        | grep -iE '^[[:space:]]*(\[[^]]*\][[:space:]]*)?([a-z_-]+[[:space:]])?(error|fatal):' \
+        | grep -iE "$errline" \
         | grep -i -m1 -E 'usage limit|rate.?limit|quota|try again (at|in)|(status|http|error)[^0-9]{0,6}(401|403|429)|not logged in|log ?in required|please (log|sign) ?in|unauthori[sz]ed|authenticat|model.{0,60}(not (found|supported|available)|does not exist|unavailable|no access)|(unknown|invalid|unsupported) model' || true)
   if [ -n "$why" ]; then
     WHY=$why
+    cleanup
+    agy_failover
     echo; echo "LANE REPORT"; echo "  status:   unavailable — $why"
     echo "  model:    $MODEL"; echo "  effort:   $EFFORT"; echo "  rc:       $rc"
     echo "  log:      $ERRLOG   (kept as evidence)"
-    cleanup
     exit 3
   fi
 fi
@@ -480,6 +543,7 @@ write_meta
 echo
 echo "LANE REPORT"
 echo "  repo:     $REPO"
+[ "$ENGINE" = codex ] || echo "  engine:   agy (Antigravity failover: codex was unavailable)"
 echo "  model:    $MODEL"
 echo "  effort:   $EFFORT"
 echo "  worktree: $WT"

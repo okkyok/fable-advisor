@@ -125,6 +125,9 @@ all as environment variables:
 | `FABLE_CODEX_STRONG_EFFORT` | `medium` | the `sol_medium` effort |
 | `FABLE_CODEX_DEEP_MODEL` | `gpt-6.1-terra` | the `terra_medium` model |
 | `FABLE_CODEX_DEEP_EFFORT` | `medium` | the `terra_medium` effort |
+| `FABLE_AGY_FAILOVER` | `on` | `on` \| `off`: codex unavailable (exit 3 cases) → the same lane runs once on Antigravity `agy` |
+| `FABLE_AGY_MODEL` | `gemini-4-hydrogen` | the Antigravity failover worker; `agy` gets `<model>-<effort>` |
+| `FABLE_AGY_EFFORT` | `high` | `low` \| `medium` \| `high` \| `xhigh` |
 | `FABLE_SENIOR_MODEL` | `opus` | the senior worker (`claude_opus_high`) and senior reviewer (`opus_review`), passed as the spawn's `model` |
 | `FABLE_FRONTIER_MODEL` | `claude-fable-5-2` | the frontier advisor (`consult_first`, `fable_review`) |
 | `FABLE_LEDGER` | `~/.claude/fable-advisor/routing.jsonl` | `off` disables the ledger |
@@ -306,8 +309,10 @@ remove the Imajev shadow pieces — `imajev_start`/`imajev_finish`/`consult` in
 ```
 
 The `codex` lane additionally needs the [OpenAI Codex CLI](https://github.com/openai/codex)
-installed and authenticated. Without it the lane reports `unavailable` and the
-caller reroutes; it never silently substitutes a different model.
+installed and authenticated. When codex is unavailable (missing, auth, quota,
+model access, network) and the Antigravity CLI `agy` plus `sandbox-exec` (macOS)
+are installed, the same lane runs once on Gemini 4 Hydrogen (see 6.3.0); otherwise
+the lane reports `unavailable` and the caller reroutes. It never substitutes a Claude model.
 
 ## What ships
 
@@ -343,13 +348,43 @@ five-part spec — objective, files, interfaces, constraints, verification — a
 run the lane through `codex-lane.sh`; anything you leave out, the lane invents,
 and Files is the expected scope — an extra file lands only if the lane names it,
 and never under `strict_scope`. Codex *quota*
-exhaustion stops and reports rather than failing over to Claude, because failing
-over spends the scarce subscription exactly when the abundant one is unavailable.
+exhaustion fails over once to Antigravity (Gemini 4 Hydrogen), never to Claude,
+because failing over to Claude spends the scarce subscription exactly when the
+abundant one is unavailable; if Antigravity is unavailable too, the lane stops and reports.
 A codex *timeout* does not move lanes — it resumes against the same worktree.
 Review in proportion to blast radius — Opus for risk, Fable only when the
 review itself is contested — and before reviewing compute the *silence
 gap*: what the change should have touched minus what it did, because a diff shows
 what changed and never what should have changed and didn't.
+
+## 6.3.0
+
+**Antigravity failover for an unavailable codex.** When `codex-lane.sh` meets a
+codex that cannot run (missing, auth, quota, model access, no network — the exit-3
+cases), it records that attempt and runs the same lane once more with
+`--engine agy`: the unmodified Antigravity CLI in headless mode (`agy -p`) on
+`FABLE_AGY_MODEL`/`FABLE_AGY_EFFORT` (`gemini-4-hydrogen-high`), in a fresh
+worktree, with the same spec, scope, `--verify`, acceptance, quality gates and
+`codex-lane-apply.sh`. Both attempts land in the ledger under the same route id.
+If `agy` is unavailable as well, the lane exits 3 as before; Claude is never the
+failover. `FABLE_AGY_FAILOVER=off` restores 6.2.0 behaviour.
+
+*Terms.* 6.0.0 deliberately never started or wrapped an Antigravity agent. The
+Antigravity Additional Terms §6 (revised 2026-11/12) now permit "running the
+unmodified Antigravity harness through its supported interfaces", including
+"calling it as a tool or subagent from another harness" and "using the Antigravity
+CLI in headless mode". Still prohibited, and not done here: using Antigravity
+OAuth tokens or entitlements outside the official runtime, using it as a raw
+model proxy, and sharing, pooling or reselling entitlements.
+
+*Containment.* `agy --sandbox` does not keep file writes inside the workspace
+(verified: a shell `echo > ../file` succeeded), and headless mode cannot answer
+permission prompts. So `agy` runs with `--dangerously-skip-permissions` inside
+`sandbox-exec`, whose profile denies writes to `$HOME` and the repo and re-allows
+the worktree, its git admin dir and agy's own state (`~/.gemini`, `~/Library`,
+`~/.cache`, `~/.config`). Verified with real `agy`: writes to the repo and `$HOME`
+fail with `operation not permitted`, writes in the worktree succeed. Without
+`sandbox-exec` (non-macOS) the failover does not run.
 
 ## 6.2.0
 

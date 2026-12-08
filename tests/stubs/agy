@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Stub `agy` for tests/run.sh. Records its argv (and cwd), then behaves per STUB_AGY:
+#   fix (default): writes every path on the prompt's "Files:" line, relative to the
+#   cwd, and prints a final message on stdout · quota: an Antigravity quota error
+#   on stderr, exit 1 · silent: a quota line on stderr but exit 0, nothing written
+set -u
+prompt=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [ "${args[i]}" = -p ] && prompt="${args[i+1]}"
+done
+[ -n "${STUB_ARGV_DIR:-}" ] && { printf '%s\n' "$@" > "$STUB_ARGV_DIR/agy-argv.$$"; pwd -P > "$STUB_ARGV_DIR/agy-cwd.$$"; }
+case "${STUB_AGY:-fix}" in
+  quota)  echo "Error: You have exhausted your Gemini 4 Hydrogen quota. Try again in 2h." >&2; exit 1 ;;
+  silent) echo "quota exceeded for this account" >&2; exit 0 ;;
+esac
+files=$(printf '%s\n' "$prompt" | sed -n 's/^Files: *//p' | tr ',' '\n')
+for f in $files; do
+  mkdir -p "$(dirname "$f")"; printf 'def add(a, b):\n    return a + b\n' > "$f"
+done
+echo "stub agy: implemented ${files//$'\n'/ }"
