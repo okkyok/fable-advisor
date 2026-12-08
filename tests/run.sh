@@ -34,6 +34,8 @@ JEVBIN="$T/bin-jev"; mkdir -p "$JEVBIN"
 ln -s "$ROOT/tests/stubs/jevstub" "$JEVBIN/semdecide"
 ln -s "$ROOT/tests/stubs/jevstub" "$JEVBIN/jev"
 CODEXBIN="$T/bin-codex"; mkdir -p "$CODEXBIN"; ln -s "$ROOT/tests/stubs/codex" "$CODEXBIN/codex"
+AGYBIN="$T/bin-agy"; mkdir -p "$AGYBIN"
+ln -s "$ROOT/tests/stubs/agy" "$AGYBIN/agy"; ln -s "$ROOT/tests/stubs/sandbox-exec" "$AGYBIN/sandbox-exec"
 
 for v in $(env | sed -n 's/^\(ORCA_[A-Z_]*\)=.*/\1/p'); do unset "$v"; done   # a run inside Orca must not leak into the tests
 unset TYPESAFE_API_KEY AI_GATEWAY_API_KEY OPENROUTER_API_KEY JEV_API_KEY JEV_PROVIDER
@@ -766,6 +768,42 @@ check "network failure is recorded as unavailable with its cause" '[ "$(field "$
 out=$(STUB_CODEX=netdown_after_write "$S/codex-lane.sh" --spec "$T/spec-net" --files src/net.py --repo "$REPO" --timeout 2 2>/dev/null); rc=$?
 check "network lost after work landed -> still a timeout, worktree kept to resume" '[ $rc -eq 4 ] && [ -d "$(awk "/worktree:/{print \$2; exit}" <<<"$out")" ]' "$out"
 discard "$out"
+
+echo "Antigravity failover (codex unavailable)"
+spec src/agy.py "$T/spec-agy"; spec src/agy2.py "$T/spec-agy2"
+agy_ran() { ls "$STUB_ARGV_DIR"/agy-argv.* >/dev/null 2>&1; }
+rm -f "$STUB_ARGV_DIR"/*
+rfo=$(field "$(route off "$MIDDLE" --task "agy failover")" id)
+out=$(STUB_CODEX=quota PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-agy" --files src/agy.py --repo "$REPO" --route-id "$rfo" 2>/dev/null); rc=$?
+wt=$(awk '/worktree:/{print $2; exit}' <<<"$out")
+check "codex quota + agy on PATH -> the same lane succeeds on agy (rc 0)" '[ $rc -eq 0 ] && grep -q "engine:   agy" <<<"$out" && grep -q "stub agy: implemented src/agy.py" <<<"$out"' "$out"
+check "agy gets gemini-4-hydrogen-high, headless, and runs in the worktree" 'grep -qxF gemini-4-hydrogen-high "$STUB_ARGV_DIR"/agy-argv.* && grep -qxF -- -p "$STUB_ARGV_DIR"/agy-argv.* && [ "$(cat "$STUB_ARGV_DIR"/agy-cwd.*)" = "$(cd "$wt" && pwd -P)" ]'
+check "agy runs under sandbox-exec: writes to HOME and the repo denied, the worktree allowed" 'p=$(cat "$STUB_ARGV_DIR"/sandbox-profile.*); grep -qF "(deny file-write* (subpath \"$(cd "$HOME" && pwd -P)\") (subpath \"$(cd "$REPO" && pwd -P)\"))" <<<"$p" && grep -qF "(subpath \"$(cd "$wt" && pwd -P)\")" <<<"$p"'
+check "agy receives the harness prompt and spec via -p" 'grep -q "Files: src/agy.py" "$STUB_ARGV_DIR"/agy-argv.*'
+rows=$(grep "\"id\":\"$rfo\"" "$FABLE_LEDGER" | grep '"event":"attempt"')
+check "both attempts are recorded: codex unavailable, then agy ok" '[ "$(sed -n 1p <<<"$rows" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d[\"lane_status\"], d[\"model\"])")" = "unavailable gpt-6.1-terra" ] && [ "$(sed -n 2p <<<"$rows" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d[\"lane_status\"], d[\"model\"], d[\"effort\"])")" = "ok gemini-4-hydrogen high" ]' "$rows"
+"$S/codex-lane-apply.sh" --worktree "$wt" --repo "$REPO" --files src/agy.py --remove >/dev/null
+check "an agy lane lands through the same apply" '[ ! -e "$wt" ] && grep -q "return a + b" "$REPO/src/agy.py"'
+rm -f "$STUB_ARGV_DIR"/*
+out=$(STUB_CODEX=quota STUB_AGY=quota PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-agy2" --files src/agy2.py --repo "$REPO" 2>/dev/null); rc=$?
+check "agy unavailable too -> exit 3 naming agy, one failover only, no worktree left" '[ $rc -eq 3 ] && grep -q "Hydrogen quota" <<<"$out" && [ "$(ls "$STUB_ARGV_DIR"/agy-argv.* | wc -l | tr -d " ")" = 1 ] && [ "$(git -C "$REPO" worktree list | wc -l)" -eq "$n0" ]' "$out"
+out=$(STUB_CODEX=quota STUB_AGY=silent PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-agy2" --files src/agy2.py --repo "$REPO" 2>/dev/null); rc=$?
+check "agy that exits 0 with a quota line and no work -> exit 3, not an empty diff" '[ $rc -eq 3 ]' "$out"
+rm -f "$STUB_ARGV_DIR"/*
+out=$(PATH="$AGYBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-agy2" --files src/agy2.py --repo "$REPO" 2>/dev/null); rc=$?
+check "codex missing -> agy failover as well" '[ $rc -eq 0 ] && agy_ran' "$out"
+discard "$out"
+rm -f "$STUB_ARGV_DIR"/*
+out=$(FABLE_AGY_FAILOVER=off STUB_CODEX=quota PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-agy2" --files src/agy2.py --repo "$REPO" 2>/dev/null); rc=$?
+check "FABLE_AGY_FAILOVER=off -> exit 3 as before, agy never runs" '[ $rc -eq 3 ] && ! agy_ran' "$out"
+out=$(STUB_CODEX=crash PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-auth" --files src/calc.py --repo "$REPO" 2>/dev/null); rc=$?
+check "a codex task failure is not a failover (exit 1, agy never runs)" '[ $rc -eq 1 ] && ! agy_ran' "$out"
+rm -f "$STUB_ARGV_DIR"/*
+out=$(FABLE_AGY_MODEL=gemini-4-carbon FABLE_AGY_EFFORT=medium STUB_CODEX=quota PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-agy2" --files src/agy2.py --repo "$REPO" 2>/dev/null)
+check "config env picks the agy model and effort" 'grep -qxF gemini-4-carbon-medium "$STUB_ARGV_DIR"/agy-argv.*' "$out"
+discard "$out"
+"$S/codex-lane.sh" --spec "$T/spec-agy2" --files src/agy2.py --repo "$REPO" --engine agy --effort max >/dev/null 2>&1; rc=$?
+check "--engine agy refuses effort max; an unknown engine is refused" '[ $rc -eq 5 ] && { "$S/codex-lane.sh" --spec "$T/spec-agy2" --files src/agy2.py --repo "$REPO" --engine gpt >/dev/null 2>&1; [ $? -eq 5 ]; }'
 
 echo "Lane attempts are recorded automatically"
 rid=$(field "$(STUB_CHOICE=luna_low STUB_CONF=0.91 PATH="$JEVBIN:$PATH" route shadow "$MIDDLE" --task "attempt test")" id)

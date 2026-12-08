@@ -30,6 +30,9 @@
 # sets a subagent's effort, so it is the `effort:` pin in agents/implementer.md
 # and agents/opus-reviewer.md. The router reads those pins into the ledger, so
 # switching high -> medium is one line there and the report compares both.
+: "${FABLE_AGY_FAILOVER:=on}"                # on | off: codex unavailable -> one agy run (codex-lane.sh)
+: "${FABLE_AGY_MODEL:=gemini-4-hydrogen}"      # Antigravity failover worker; agy appends -<effort>
+: "${FABLE_AGY_EFFORT:=high}"                  # low | medium | high | xhigh
 : "${FABLE_SENIOR_MODEL:=opus}"                # senior worker (claude_opus_high) and senior reviewer (opus_review)
 : "${FABLE_FRONTIER_MODEL:=claude-fable-5-2}"  # frontier advisor (consult_first, fable_review); pinned in agents/fable-advisor.md too
 
@@ -65,6 +68,7 @@
 export FABLE_CODEX_DEFAULT_MODEL FABLE_CODEX_DEFAULT_EFFORT FABLE_CODEX_LIGHT_MODEL \
        FABLE_CODEX_STRONG_MODEL FABLE_CODEX_STRONG_EFFORT \
        FABLE_CODEX_DEEP_MODEL FABLE_CODEX_DEEP_EFFORT \
+       FABLE_AGY_FAILOVER FABLE_AGY_MODEL FABLE_AGY_EFFORT \
        FABLE_SENIOR_MODEL FABLE_FRONTIER_MODEL \
        FABLE_LEDGER FABLE_JEV_MODE FABLE_JEV_MIN_CONFIDENCE FABLE_JEV_TIMEOUT FABLE_JEV_BACKEND \
        FABLE_IMAJEV_MODE FABLE_IMAJEV_URL FABLE_IMAJEV_TIMEOUT FABLE_IMAJEV_MIN_CONFIDENCE \

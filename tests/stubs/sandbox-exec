@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Stub `sandbox-exec` for tests/run.sh: records the profile, runs the command unconfined.
+[ "$1" = -p ] || { echo "stub sandbox-exec: only -p is supported" >&2; exit 2; }
+[ -n "${STUB_ARGV_DIR:-}" ] && printf '%s\n' "$2" > "$STUB_ARGV_DIR/sandbox-profile.$$"
+shift 2; exec "$@"
