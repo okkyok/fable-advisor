@@ -42,6 +42,8 @@ failed and the report does not say why.
 | 4 | `timeout` — the worktree is kept; copy the `handoff:` block into `RESUME` |
 | 5 | `blocked` — a bad call, Files outside one repo, or a required VERIFY missing; ask the caller to fix it |
 | 6 | `partial` — acceptance failed; include the output tail |
+| 8 | `need_tool` — codex stopped on `NEED_TOOL:`; the `reason:` line is the request |
+| 9 | `blocked` — strict scope: codex stopped on `SCOPE_NEED:`; quote the `reason:` line so the caller can widen Files |
 
 If codex's final message ends with `NEED_TOOL:`, report `need_tool` with the
 block below. The caller runs that one operation and resumes you; you keep the

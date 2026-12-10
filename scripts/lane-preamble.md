@@ -15,3 +15,8 @@ Harness notes for this run. The task spec follows them.
   browser, a database, a path outside this workspace), do not stub or guess
   around it. Stop, and end your final message with a line
   `NEED_TOOL: <what you need, what you tried, what remains>`.
+- Ignored dependencies (node_modules, .venv, vendor/bundle) are already linked
+  in from the main repo and there is no network: do not install packages.
+- Under strict scope, if the objective needs a file the spec does not list
+  (a test that asserts the old behaviour, say), change nothing and end your
+  final message with one line per file `SCOPE_NEED: <file> — <why>`.

@@ -866,7 +866,7 @@ OUTCOMES = ("success", "retry", "failover", "blocked", "unavailable", "timeout")
 VERDICTS = ("ship", "fix_first", "rethink", "escalate")
 
 
-LANE_STATUSES = ("ok", "empty_diff", "unavailable", "timeout", "blocked", "error")
+LANE_STATUSES = ("ok", "empty_diff", "need_tool", "scope_blocked", "unavailable", "timeout", "blocked", "error")
 
 
 def cmd_attempt(args):

@@ -27,7 +27,7 @@ field() { python3 -c 'import json,sys; d=json.loads(sys.argv[1]); v=d.get(sys.ar
 BASE="$T/bin-base"; mkdir -p "$BASE"
 for c in bash sh env python3 git dirname basename date mkdir cp find awk grep sed sort tr \
          tail head cmp diff rm cat mktemp ls wc sleep timeout gtimeout touch chmod cut \
-         uname readlink tee xargs mv id expr cksum; do
+         uname readlink tee xargs mv id expr cksum ln; do
   p=$(command -v "$c" 2>/dev/null) && ln -sf "$p" "$BASE/$c"
 done
 JEVBIN="$T/bin-jev"; mkdir -p "$JEVBIN"
@@ -798,6 +798,51 @@ out=$(FABLE_AGY_FAILOVER=off STUB_CODEX=quota PATH="$AGYBIN:$CODEXBIN:$BASE" "$S
 check "FABLE_AGY_FAILOVER=off -> exit 3 as before, agy never runs" '[ $rc -eq 3 ] && ! agy_ran' "$out"
 out=$(STUB_CODEX=crash PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-auth" --files src/calc.py --repo "$REPO" 2>/dev/null); rc=$?
 check "a codex task failure is not a failover (exit 1, agy never runs)" '[ $rc -eq 1 ] && ! agy_ran' "$out"
+
+echo "Empty-diff reasons (NEED_TOOL / SCOPE_NEED) and log retention"
+att() { grep "\"id\":\"$1\"" "$FABLE_LEDGER" | grep '"event":"attempt"' | tail -n 1; }
+rnt=$(field "$(route off "$MIDDLE" --task "need tool")" id)
+out=$(STUB_CODEX=needtool "$S/codex-lane.sh" --spec "$T/spec1" --files src/calc.py --repo "$REPO" --route-id "$rnt" 2>/dev/null); rc=$?
+a=$(att "$rnt")
+check "NEED_TOOL in the final message -> exit 8, status need_tool, worktree removed" '[ $rc -eq 8 ] && grep -q "status:   need_tool" <<<"$out" && [ "$(git -C "$REPO" worktree list | wc -l)" -eq "$n0" ]' "$out"
+check "need_tool is recorded with the NEED_TOOL line as the reason" '[ "$(field "$a" lane_status)" = need_tool ] && [ "$(field "$a" rc)" = 8 ] && grep -q "^NEED_TOOL: tsc" <<<"$(field "$a" reason)"' "$a"
+check "an empty diff keeps its log and final message" 'f=$(awk "/final:/{print \$2; exit}" <<<"$out"); l=$(awk "/log:/{print \$2; exit}" <<<"$out"); [ -f "$l" ] && grep -q "NEED_TOOL:" "$f"' "$out"
+rsn=$(field "$(route off "$MIDDLE" --task "scope need")" id)
+out=$(STUB_CODEX=scopeneed "$S/codex-lane.sh" --spec "$T/spec1" --files src/calc.py --repo "$REPO" --strict-scope --route-id "$rsn" 2>/dev/null); rc=$?
+a=$(att "$rsn")
+check "SCOPE_NEED under strict scope -> exit 9, status scope_blocked with the file named" '[ $rc -eq 9 ] && grep -q "reason:   SCOPE_NEED: tests/test_calc.py" <<<"$out" && [ "$(field "$a" lane_status)" = scope_blocked ] && grep -q "^SCOPE_NEED: tests/test_calc.py" <<<"$(field "$a" reason)"' "$out $a"
+grep -q "SCOPE_NEED: <file>" "$(ls "$STUB_ARGV_DIR"/prompt.* | tail -n 1)" && ok "the preamble asks for a SCOPE_NEED line" || ng "the preamble asks for a SCOPE_NEED line"
+rem=$(field "$(route off "$MIDDLE" --task "empty")" id)
+out=$(STUB_CODEX=nothing "$S/codex-lane.sh" --spec "$T/spec1" --files src/calc.py --repo "$REPO" --route-id "$rem" 2>/dev/null); rc=$?
+a=$(att "$rem")
+check "a bare empty diff stays exit 1 / empty_diff, keeps its log, and records the final line" '[ $rc -eq 1 ] && [ -f "$(awk "/log:/{print \$2; exit}" <<<"$out")" ] && [ "$(field "$a" lane_status)" = empty_diff ] && [ "$(field "$a" reason)" = done ]' "$out $a"
+rag=$(field "$(route off "$MIDDLE" --task "agy scope need")" id)
+out=$(STUB_CODEX=quota STUB_AGY=scopeneed PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-agy2" --files src/agy2.py --repo "$REPO" --strict-scope --route-id "$rag" 2>/dev/null); rc=$?
+a=$(att "$rag")
+check "agy failover: SCOPE_NEED -> exit 9, scope_blocked, final message kept" '[ $rc -eq 9 ] && grep -q "engine:   agy" <<<"$out" && [ "$(field "$a" lane_status)" = scope_blocked ] && grep -q "SCOPE_NEED:" "$(awk "/final:/{print \$2; exit}" <<<"$out")"' "$out $a"
+
+echo "Ignored dependencies linked into the lane; --seed"
+R3="$T/repo-deps"; mkrepo "$R3"
+( cd "$R3" && printf 'node_modules/\n.venv/\n/data/\n' > .gitignore && git add .gitignore && git commit -qm ignore
+  mkdir -p node_modules/.bin packages/a/node_modules/x .venv/bin data
+  printf '#!/bin/sh\necho tsc\n' > node_modules/.bin/tsc; chmod +x node_modules/.bin/tsc
+  echo "module.exports = 1" > packages/a/node_modules/x/index.js; echo py > .venv/bin/python; echo "a,b" > data/rows.csv )
+deps_snap() { ( cd "$R3" && find node_modules packages .venv data -print | sort; cat node_modules/.bin/tsc ) | cksum; }
+d0=$(deps_snap)
+dverify='test -x node_modules/.bin/tsc && test -f packages/a/node_modules/x/index.js && test -f .venv/bin/python && test -f data/rows.csv'
+out=$("$S/codex-lane.sh" --spec "$T/spec1" --files src/calc.py --repo "$R3" --seed data/rows.csv --verify "$dverify" 2>/dev/null); rc=$?
+wt=$(awk '/worktree:/{print $2; exit}' <<<"$out")
+check "node_modules (any depth) and .venv from the main repo are visible in the lane; --seed copies an ignored file" '[ $rc -eq 0 ] && grep -q "verify:   pass" <<<"$out"' "$out"
+check "dependencies are symlinks to the main repo; the seed is a copy" '[ "$(readlink "$wt/node_modules")" = "$(cd "$R3" && pwd)/node_modules" ] && [ -L "$wt/packages/a/node_modules" ] && [ -L "$wt/.venv" ] && [ -f "$wt/data/rows.csv" ] && [ ! -L "$wt/data/rows.csv" ]'
+check "links are reported but are not lane output" 'grep -A1 "linked:" <<<"$out" >/dev/null && [ "$(sed -n "/touched:/,/^  [a-z]/p" <<<"$out" | grep -c "^    ")" -eq 1 ] && grep -q "^applicable=src/calc.py$" "$wt.lane"' "$out"
+"$S/codex-lane-apply.sh" --worktree "$wt" --repo "$R3" --remove >/dev/null
+check "apply --remove lands only the lane file and leaves the link targets intact" '[ ! -e "$wt" ] && grep -q "return a + b" "$R3/src/calc.py" && [ ! -L "$R3/node_modules" ] && [ "$(deps_snap)" = "$d0" ]'
+out=$(STUB_CODEX=commit "$S/codex-lane.sh" --spec "$T/spec-net" --files src/net.py --repo "$R3" 2>/dev/null); rc=$?
+check "a codex that commits the links still touches only its file" '[ $rc -eq 0 ] && [ "$(sed -n "/touched:/,/^  [a-z]/p" <<<"$out" | grep -c "^    ")" -eq 1 ] && ! grep -q "SCOPE\|OUTSIDE" <<<"$out"' "$out"
+wt=$(awk '/worktree:/{print $2; exit}' <<<"$out"); git -C "$R3" worktree remove --force "$wt"
+check "removing a lane worktree never removes the link targets" '[ ! -e "$wt" ] && [ "$(deps_snap)" = "$d0" ]'
+out=$("$S/codex-lane.sh" --spec "$T/spec1" --files src/calc.py --repo "$R3" --seed ../etc 2>&1); rc=$?
+check "--seed outside the repo -> exit 5" '[ $rc -eq 5 ]' "$out"
 rm -f "$STUB_ARGV_DIR"/*
 out=$(FABLE_AGY_MODEL=gemini-4-carbon FABLE_AGY_EFFORT=medium STUB_CODEX=quota PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-agy2" --files src/agy2.py --repo "$REPO" 2>/dev/null)
 check "config env picks the agy model and effort" 'grep -qxF gemini-4-carbon-medium "$STUB_ARGV_DIR"/agy-argv.*' "$out"

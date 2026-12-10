@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Stub `codex` for tests/run.sh. Records its argv, then behaves per STUB_CODEX:
 #   fix (default) · violation · nothing · quota · badmodel · sleep · crash (echoes the prompt, then fails)
+#   needtool / scopeneed (writes nothing; final message ends with NEED_TOOL: / SCOPE_NEED:)
 #   netdown (no API, hangs) · netdown_after_write (writes, then loses the network)
 #   extra (also writes src/helper.py and names it) · commit (commits its work in the worktree)
 #   weaken (adds a pytest skip to each spec'd file and deletes tests/test_mul.py, naming it)
@@ -30,6 +31,8 @@ case "${STUB_CODEX:-fix}" in
             echo "ERROR: Reconnecting... waiting for network" >&2; sleep 30; exit 0 ;;
   crash)    printf '%s\n' "$spec" >&2; echo "ERROR: internal panic in tool runner" >&2; exit 1 ;;
   nothing)  echo "done" > "$out"; exit 0 ;;
+  needtool) printf 'Could not type-check.\n`NEED_TOOL: tsc (node_modules/.bin/tsc exit 127), tried pnpm install --offline`\n' > "$out"; exit 0 ;;
+  scopeneed) printf 'Stopped: strict scope.\nSCOPE_NEED: tests/test_calc.py — asserts the old return value\n' > "$out"; exit 0 ;;
 esac
 [ -n "${STUB_DELAY:-}" ] && sleep "$STUB_DELAY"
 files=$(printf '%s\n' "$spec" | sed -n 's/^Files: *//p' | tr ',' '\n')

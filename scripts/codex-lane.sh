@@ -16,7 +16,19 @@
 #                      [--model gpt-6.1-terra] [--effort low] [--repo <path>] [--timeout 570]
 #                      [--route-id <id from fable-route.py route>]
 #                      [--verify '<acceptance command>'] [--strict-scope] [--require-verify]
-#                      [--engine codex|agy]
+#                      [--engine codex|agy] [--seed <p1,p2,...>]
+#
+# Ignored dependencies: a worktree holds only tracked and untracked-but-not-
+# ignored files, so node_modules, .venv and vendor/bundle never arrive, and the
+# sandbox has no network to install them. Every such directory the main repo has
+# (node_modules at any depth) is symlinked into the worktree. The links are never
+# part of the lane's diff, scope, gates or apply, and removing the worktree
+# unlinks them without touching their targets. Writes go to the main repo's copy,
+# so codex and agy cannot write through them (their sandboxes deny the repo); an
+# acceptance command that installs packages would. A workspace package resolved
+# through a link reads the main tree's source, not the lane's. --seed copies
+# other ignored paths the task needs (a data file, a generated config) into the
+# worktree, relative to the repo root.
 #
 # Antigravity failover: when codex is unavailable (the exit-3 cases below) and
 # FABLE_AGY_FAILOVER is on, `agy` and `sandbox-exec` are on PATH, the lane runs
@@ -66,6 +78,9 @@
 # exit:   0 ok · 1 empty diff · 3 codex unavailable (missing, auth, quota, model
 #         access, or no network to the API) · 4 timeout · 5 bad usage/blocked
 #         · 6 acceptance verification failed (worktree kept)
+#         · 8 need_tool / 9 scope_blocked: an empty diff whose final message
+#           ends with `NEED_TOOL:` / `SCOPE_NEED:` (that line is the ledger reason)
+#         Every empty diff keeps its log and final message (<worktree>.final-message).
 #         (a required --verify that is missing is exit 5, before any worktree)
 #
 # Every run — whichever exit it takes — appends an "attempt" row to the routing
@@ -83,7 +98,7 @@ here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 . "$here/fable-config.sh"
 
 SPEC="" FILES="" MODEL="$FABLE_CODEX_DEFAULT_MODEL" EFFORT="$FABLE_CODEX_DEFAULT_EFFORT" REPO="" TMO=570 ROUTE_ID=""
-VERIFY="" STRICT="" REQ="" ENGINE=codex
+VERIFY="" STRICT="" REQ="" ENGINE=codex SEED=""
 ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -98,6 +113,7 @@ while [ $# -gt 0 ]; do
     --strict-scope) STRICT=1; shift ;;
     --require-verify) REQ=1; shift ;;
     --engine)  ENGINE="$2"; shift 2 ;;
+    --seed)    SEED="$2"; shift 2 ;;
     *) echo "unknown arg: $1" >&2; exit 5 ;;
   esac
 done
@@ -121,7 +137,8 @@ record_attempt() {
   local rc=$1 status=$LANE_STATUS
   if [ -z "$status" ]; then
     case "$rc" in 0) status=ok ;; 1) status=empty_diff ;; 3) status=unavailable ;;
-                  4) status=timeout ;; 5) status=blocked ;; *) status=error ;; esac
+                  4) status=timeout ;; 5) status=blocked ;; 8) status=need_tool ;;
+                  9) status=scope_blocked ;; *) status=error ;; esac
   fi
   python3 "$here/fable-route.py" attempt --id "$ROUTE_ID" --lane-status "$status" \
     --rc "$rc" --duration "$SECONDS" --model "$MODEL" --effort "$EFFORT" \
@@ -222,6 +239,14 @@ fi
   echo "A codex lane needs a repo to isolate into. Narrow the spec or pass --repo." >&2
   exit 5; }
 [ "$REPO" != "$HOME" ] || { echo "BLOCKED: repo root is \$HOME. Narrow the spec's Files." >&2; exit 5; }
+REPO=$(cd "$REPO" && pwd)   # absolute: dependency links point at it
+seeds=$(printf '%s\n' "$SEED" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s#^\./##; s#/*$##; /^$/d')
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  case "/$p/" in
+    //*|*/../*|*/./*) echo "--seed paths are relative to the repo root, without '..' (got '$p')" >&2; exit 5 ;;
+  esac
+done <<<"$seeds"
 
 # --- build the worktree from the CURRENT state, without touching the main tree -
 # `git stash create` writes a commit object and returns its sha. It does NOT
@@ -248,7 +273,8 @@ done
 :
 # Transcript logs whose worktree is already gone (removed by hand) are reaped on
 # the same 24h horizon.
-find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'codex-lane-*.codex-stderr.log' -mtime +0 -exec rm -f {} + 2>/dev/null || true
+find "${TMPDIR:-/tmp}" -maxdepth 1 \( -name 'codex-lane-*.codex-stderr.log' -o -name 'codex-lane-*.final-message' \) \
+  -mtime +0 -exec rm -f {} + 2>/dev/null || true
 
 WT="${TMPDIR:-/tmp}/codex-lane-$$-$(date +%s)"
 git -C "$REPO" worktree add --detach --quiet "$WT" "$BASE"
@@ -263,6 +289,15 @@ META="$WT.lane"                 # scope and verification, read by codex-lane-app
 ( cd "$REPO" && git ls-files --others --exclude-standard -z ) | while IFS= read -r -d '' f; do
   mkdir -p "$WT/$(dirname -- "$f")"; cp -p "$REPO/$f" "$WT/$f" 2>/dev/null || true
 done
+# --seed: ignored files the task needs, copied before the baseline (they stay ignored).
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  if [ -e "$REPO/$p" ]; then
+    mkdir -p "$WT/$(dirname -- "$p")"; rm -rf "${WT:?}/$p"; cp -pR "$REPO/$p" "$WT/$p"
+  else
+    echo "WARN: --seed $p does not exist in $REPO; not seeded" >&2
+  fi
+done <<<"$seeds"
 
 # Freeze that seeded state as the lane's baseline. HEAD here is detached and the
 # worktree is disposable, so this commit is invisible to the main repo's branches
@@ -274,11 +309,32 @@ git -C "$WT" -c user.email=lane@local -c user.name=lane \
 # Diff against this sha, not HEAD: a codex that commits in its worktree would
 # otherwise make its own work invisible and read as an empty diff.
 BASELINE=$(git -C "$WT" rev-parse HEAD)
+
+# Ignored dependency directories, linked after the baseline (see the header).
+# --directory stops at an ignored directory, so this never walks into one.
+LINKED=""
+while IFS= read -r d; do
+  d=${d%/}
+  case "/$d" in
+    */node_modules|*/.venv|*/vendor/bundle) ;;
+    */vendor) [ -d "$REPO/$d/bundle" ] || continue; d="$d/bundle" ;;
+    *) continue ;;
+  esac
+  [ -d "$REPO/$d" ] && [ ! -e "$WT/$d" ] && [ ! -L "$WT/$d" ] || continue
+  mkdir -p "$WT/$(dirname -- "$d")"
+  ln -s "$REPO/$d" "$WT/$d" && LINKED="$LINKED$d"$'\n'
+done < <(git -C "$REPO" -c core.quotePath=false ls-files -o -i --exclude-standard --directory 2>/dev/null || true)
+# A linked path, or anything under it, is never lane output.
+drop_linked() {
+  if [ -z "$LINKED" ]; then cat; return; fi
+  LANE_LINKED="$LINKED" awk 'BEGIN { n = split(ENVIRON["LANE_LINKED"], a, "\n") }
+    { for (i = 1; i <= n; i++) if (a[i] != "" && ($0 == a[i] || index($0, a[i] "/") == 1)) next; print }'
+}
 # What this lane wrote: tracked changes since the baseline plus new files, minus
 # the harness's own scratch files.
 lane_touched() {
   ( cd "$WT" && { git diff --name-only "$BASELINE"; git ls-files --others --exclude-standard; } \
-    | grep -vxE '\.codex-final-message|\.codex-handoff\.md' | sed '/^$/d' | sort -u || true )
+    | grep -vxE '\.codex-final-message|\.codex-handoff\.md' | drop_linked | sed '/^$/d' | sort -u || true )
 }
 
 # printf '%s\n', not '%s': without the trailing newline `read` drops the last
@@ -340,7 +396,7 @@ PROMPT="$WT.prompt"
   echo
   if [ -n "$STRICT" ]; then
     echo "- Strict scope: change only the files the spec lists. If the objective cannot"
-    echo "  be met without another file, stop and say which file and why."
+    echo "  be met without another file, stop with the SCOPE_NEED line above."
   else
     echo "- The spec's files are the expected scope. You may change another file when"
     echo "  the objective directly requires it; name each such file, and why, in your"
@@ -551,6 +607,7 @@ echo "  rc:       $rc"
 echo "  log:      $ERRLOG"
 [ -z "$BACKFILLED" ] || echo "  route id: $ROUTE_ID   (backfilled; record the outcome against it)"
 echo "  scope:    $([ -n "$STRICT" ] && echo strict || echo expected)"
+[ -z "$LINKED" ] || { echo "  linked:   (ignored dependencies from the main repo; never applied)"; printf '%s' "$LINKED" | sed 's/^/    /'; }
 echo "  touched:"; printf '%s\n' "$touched" | sed '/^$/d; s/^/    /'
 N_TOUCHED=$(printf '%s\n' "$touched" | sed '/^$/d' | wc -l | tr -d ' ')
 N_VIOL=$(printf '%s\n' "$violations" | sed '/^$/d' | wc -l | tr -d ' ')
@@ -570,9 +627,28 @@ if [ -n "$gates" ]; then
   printf '%s' "$gates" | sed '/^$/d; s/^/    /'
 fi
 if [ -z "$touched" ]; then
-  echo "  status:   empty diff — the lane produced nothing. Treat as failure."
-  cleanup; rm -f "$ERRLOG"
-  exit 1
+  # The final message says why: NEED_TOOL (something unreachable here) or
+  # SCOPE_NEED (strict scope needs another file). Both are kept with the log.
+  need="" erc=1
+  if [ -s "$FINAL" ]; then
+    cp "$FINAL" "$WT.final-message"
+    need=$(grep -m1 -E '^[[:space:]>*`-]*(NEED_TOOL|SCOPE_NEED):' "$FINAL" \
+           | sed -E 's/^[[:space:]>*`-]*//; s/`[[:space:]]*$//' | cut -c1-300 || true)
+    WHY=$(sed '/^[[:space:]]*$/d' "$FINAL" | tail -n 1 | cut -c1-300)
+  fi
+  case "$need" in
+    NEED_TOOL:*)  WHY=$need LANE_STATUS=need_tool erc=8
+                  echo "  status:   need_tool — the lane stopped without a tool it needs. Provide it, then resume."
+                  echo "  reason:   $need" ;;
+    SCOPE_NEED:*) WHY=$need LANE_STATUS=scope_blocked erc=9
+                  echo "  status:   scope_blocked — strict scope stopped the lane. Widen Files with this path, or change the spec."
+                  echo "  reason:   $need" ;;
+    *)            echo "  status:   empty diff — the lane produced nothing. Treat as failure." ;;
+  esac
+  [ ! -f "$WT.final-message" ] || echo "  final:    $WT.final-message   (kept)"
+  echo "  log:      $ERRLOG   (kept)"
+  cleanup
+  exit "$erc"
 fi
 case "${VERIFY_RESULT:-}" in
   pass)    echo "  verify:   pass ($VERIFY)" ;;

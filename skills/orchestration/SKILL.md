@@ -70,7 +70,11 @@ Objective · Files · Interfaces · Constraints · Verification (an exact comman
 and its expected result; prefer the project's own). Files is the **expected scope**: a worker may change
 an adjacent file the objective directly needs and must name it and say why.
 Under `strict_scope` (the router sets it for security, migration and
-irreversible work) Files is an allowlist and nothing outside it lands.
+irreversible work) Files is an allowlist and nothing outside it lands, so it
+must include every test that asserts behaviour the spec changes.
+Ignored dependencies (`node_modules`, `.venv`, `vendor/bundle`) are linked into
+the lane and it has no network: never ask a worker to install packages. Pass
+other ignored files it needs (a data file, a local config) with `--seed`.
 
 ## Running a codex lane
 
@@ -96,7 +100,8 @@ a lane with `git worktree remove`, never a checkout on the main tree.
 |---|---|
 | Codex unavailable: quota, auth, network | `codex-lane.sh` already re-ran the lane once on Antigravity (`engine: agy`, Gemini 4 Hydrogen); treat its result like any lane's. Exit 3 means Antigravity was unavailable too: stop and report, with the reset time if given. Do not fail over to Claude silently — that spends the scarce quota exactly when the abundant one is gone. The user decides: wait, or authorise `failover-implementer`. |
 | Timeout (exit 4) | Resume the same lane against the same worktree with a `RESUME` block from the reported handoff. Do not change lanes. |
-| `need_tool` | Run that one operation yourself and hand the result back. The lane keeps the task. |
+| `need_tool` (exit 8) | Run that one operation yourself and hand the result back. The lane keeps the task. |
+| `scope_blocked` (exit 9) | Strict scope needs the file its `reason:` names. Add it to Files (or change the spec) and re-run; not a model failure. |
 | Acceptance failed (exit 6) or empty diff (exit 1) | A failed attempt. Re-route with `prior_failures` raised; the router escalates. |
 
 Size each spec to finish inside the ~10 minute wall clock; split larger work at a

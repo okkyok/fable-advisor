@@ -3,6 +3,7 @@
 #   fix (default): writes every path on the prompt's "Files:" line, relative to the
 #   cwd, and prints a final message on stdout · quota: an Antigravity quota error
 #   on stderr, exit 1 · silent: a quota line on stderr but exit 0, nothing written
+#   · scopeneed: writes nothing, final message ends with a SCOPE_NEED: line
 set -u
 prompt=""
 args=("$@")
@@ -13,6 +14,7 @@ done
 case "${STUB_AGY:-fix}" in
   quota)  echo "Error: You have exhausted your Gemini 4 Hydrogen quota. Try again in 2h." >&2; exit 1 ;;
   silent) echo "quota exceeded for this account" >&2; exit 0 ;;
+  scopeneed) printf 'Stopped.\nSCOPE_NEED: tests/test_agy.py — asserts the old behaviour\n'; exit 0 ;;
 esac
 files=$(printf '%s\n' "$prompt" | sed -n 's/^Files: *//p' | tr ',' '\n')
 for f in $files; do

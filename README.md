@@ -357,6 +357,38 @@ review itself is contested — and before reviewing compute the *silence
 gap*: what the change should have touched minus what it did, because a diff shows
 what changed and never what should have changed and didn't.
 
+## 6.4.0
+
+**Lanes get their ignored dependencies, and an empty diff says why.** An audit
+of the ledger (2026-12-10) found 7 of 111 Terra/low lanes since 11-24 ending as
+a bare `empty_diff`; in 6 the worker stopped on `NEED_TOOL` because
+`node_modules/.bin/tsc`, `tsx` or a gitignored CSV was missing from the lane
+worktree, and the sandbox has no network to install them. A worktree only ever
+held tracked and untracked-but-not-ignored files.
+
+- `codex-lane.sh` symlinks every ignored `node_modules` (any depth), `.venv`
+  and `vendor/bundle` of the main repo into the worktree. The links are
+  excluded from the diff, scope, quality gates and apply, and removing the
+  worktree unlinks them without touching the targets. codex's and agy's
+  sandboxes deny writes to the repo, so neither can write through them; an
+  acceptance command that installs packages could. A workspace package or an
+  editable install resolved through a link reads the main tree's source, not
+  the lane's.
+- `--seed <p1,p2>` copies other ignored files or directories the task needs.
+- An empty diff whose final message has a `NEED_TOOL:` line is `need_tool`
+  (exit 8); one with `SCOPE_NEED:` is `scope_blocked` (exit 9). The line is the
+  ledger `reason`. A bare empty diff stays `empty_diff` (exit 1) with the final
+  message's last line as the reason. Every empty diff now keeps its log and
+  `<worktree>.final-message` (reaped after 24h) instead of deleting them.
+- The preamble asks a strict-scope worker for one `SCOPE_NEED: <file> — <why>`
+  line per missing file (2 of 10 Antigravity failovers on 12-09 stopped because a
+  test asserting the old behaviour was not in Files), and says dependencies are
+  pre-linked. The orchestration skill tells spec writers to list those tests
+  under strict scope and never to ask a worker to install packages.
+
+Routing policy, model/effort defaults, review rules and the Antigravity failover
+are unchanged.
+
 ## 6.3.0
 
 **Antigravity failover for an unavailable codex.** When `codex-lane.sh` meets a
