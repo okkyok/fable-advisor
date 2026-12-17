@@ -52,7 +52,7 @@ decision state ──► hard rules ──obvious──────────�
                                       ├─no / error / timeout ─► deterministic route
                                       └─yes (active) ─────────────┤
                                                                   ▼
-             luna_low · terra_low · terra_medium · sol_medium · claude_opus_high · self
+             luna_low · terra_low · terra_medium · neon_medium · sol_medium · claude_opus_high · self
                                                                   │
                                               verification ◄──────┘
                                                   │
@@ -61,13 +61,12 @@ decision state ──► hard rules ──obvious──────────�
                                       ambiguous ──► Jev (same gate) ──► self_review / opus_review
 ```
 
-The implementation routes form a ladder with one fork, not a line. `sol_high` is accepted as a legacy alias for `sol_medium`; reports fold both into `sol_medium`.
+The implementation routes form a ladder. `sol_high` is accepted as a legacy alias for `sol_medium`; reports fold both into `sol_medium`.
 
 ```
-luna_low ──► terra_low ──┬──► terra_medium (narrow retry, failed once, verifiable) ──┐
-                         └──► sol_medium (broad, integration-heavy)              ──┴──► claude_opus_high
-                                                                                      │
-                                                          Fable: consult / exceptional review only
+luna_low ──► terra_low ──► 1 failure: terra_low, or terra_medium (narrow, verifiable)
+                       ──► 2 failures: neon_medium ──(Antigravity unavailable)──► sol_medium
+                       ──► 3 failures: claude_opus_high, after a Fable consult
 ```
 
 | Route | Runs as | For |
@@ -75,8 +74,9 @@ luna_low ──► terra_low ──┬──► terra_medium (narrow retry, fail
 | `luna_low` | codex, `gpt-6-luna`, effort `low` | Mechanical, one file, runnable verification, no risk flag. |
 | `terra_low` | codex, `gpt-6.1-terra`, effort `low` | Ordinary implementation — the default and first retry. |
 | `terra_medium` | codex, `gpt-6.1-terra`, effort `medium` | A narrow retry: failed once, runnable verification, ≤ 3 files, not multi-component, no interface change, no risk flag. Never a first attempt. |
-| `sol_medium` | codex, `gpt-6.2-sol`, effort `medium` (`FABLE_CODEX_STRONG_EFFORT`) | Breadth: several interacting components, integration, interface-heavy work, wide-search debugging; refused on a first attempt. |
-| `claude_opus_high` | `implementer`, `model: opus` (Opus 5.5), effort `high` | Two failed attempts, or judgment a spec cannot carry. Not "hard code". |
+| `neon_medium` | Antigravity `agy`, `gemini-4-neon`, effort `medium` (`FABLE_NEON_MODEL`/`FABLE_NEON_EFFORT`) | Two failed attempts. |
+| `sol_medium` | codex, `gpt-6.2-sol`, effort `medium` (`FABLE_CODEX_STRONG_EFFORT`) | `neon_medium`'s failover when Antigravity is unavailable, or the caller's choice; refused before two failures. |
+| `claude_opus_high` | `implementer`, `model: opus` (Opus 5.5), effort `high` | Three failed attempts, or judgment a spec cannot carry. Not "hard code". |
 | `self` | the orchestrator | Context-bound, or below the spawn floor. |
 
 | Fable | Runs as | For |
@@ -101,9 +101,10 @@ them — and the high-risk rules (security, data migration, schema, public API,
 concurrency, irreversible, two failures) cannot be overridden by any Jev answer.
 Jev only ever sees the routes the task is eligible for: a first attempt is
 offered `luna_low`/`terra_low` when the floor allows both, or just
-`terra_low` when the floor requires it. `sol_medium` and `terra_medium` are refused
-on a first attempt for Jev and caller overrides alike. After one failure, options include
-`sol_medium`, `claude_opus_high`, and `terra_medium` when eligible. Fable is never an
+`terra_low` when the floor requires it. `terra_medium` is refused on a
+first attempt, `neon_medium` and `sol_medium` before two failures, for Jev and caller
+overrides alike. After one failure, options are `terra_low`, `claude_opus_high`, and
+`terra_medium` when eligible. Fable is never an
 option. When only one route remains, Jev and Imajev are skipped and the ledger
 records `skip_reason: single_option`. In review
 gating Jev can only escalate (`self_review` → `opus_review`); `none` and
@@ -128,6 +129,8 @@ all as environment variables:
 | `FABLE_AGY_FAILOVER` | `on` | `on` \| `off`: codex unavailable (exit 3 cases) → the same lane runs once on Antigravity `agy` |
 | `FABLE_AGY_MODEL` | `gemini-4-hydrogen` | the Antigravity failover worker; `agy` gets `<model>-<effort>` |
 | `FABLE_AGY_EFFORT` | `high` | `low` \| `medium` \| `high` \| `xhigh` |
+| `FABLE_NEON_MODEL` | `gemini-4-neon` | the `neon_medium` model, run on `agy` |
+| `FABLE_NEON_EFFORT` | `medium` | the `neon_medium` effort: `low` \| `medium` \| `high` \| `xhigh` |
 | `FABLE_SENIOR_MODEL` | `opus` | the senior worker (`claude_opus_high`) and senior reviewer (`opus_review`), passed as the spawn's `model` |
 | `FABLE_FRONTIER_MODEL` | `claude-fable-5-2` | the frontier advisor (`consult_first`, `fable_review`) |
 | `FABLE_LEDGER` | `~/.claude/fable-advisor/routing.jsonl` | `off` disables the ledger |
@@ -339,8 +342,8 @@ the lane reports `unavailable` and the caller reroutes. It never substitutes a C
 ## The routing policy in one paragraph
 
 Implementation goes to codex unless one of five reasons keeps it Claude-side:
-context-bound, below the spawn floor, judgment-dominated (Opus 5.5, as are two
-codex failures), review, or Claude-only tooling (which licenses the tool
+context-bound, below the spawn floor, judgment-dominated (Opus 5.5, as are three
+lane failures), review, or Claude-only tooling (which licenses the tool
 operation, not the implementation). Fable does not implement: when attempts
 keep failing or the design is deadlocked it is consulted to reframe the problem,
 and a lane implements what comes back. Write a
@@ -350,12 +353,27 @@ and Files is the expected scope — an extra file lands only if the lane names i
 and never under `strict_scope`. Codex *quota*
 exhaustion fails over once to Antigravity (Gemini 4 Hydrogen), never to Claude,
 because failing over to Claude spends the scarce subscription exactly when the
-abundant one is unavailable; if Antigravity is unavailable too, the lane stops and reports.
+abundant one is unavailable (the `neon_medium` lane fails over the other way, to Sol); if Antigravity is unavailable too, the lane stops and reports.
 A codex *timeout* does not move lanes — it resumes against the same worktree.
 Review in proportion to blast radius — Opus for risk, Fable only when the
 review itself is contested — and before reviewing compute the *silence
 gap*: what the change should have touched minus what it did, because a diff shows
 what changed and never what should have changed and didn't.
+
+## 6.5.0
+
+**Sol waits for a second failure, and Gemini 4 Neon goes first.** Policy 5.11.0.
+
+- One failure: `terra_low` again, or `terra_medium` when eligible. `sol_medium`
+  is refused (`sol_medium_needs_two_failures`) and Jev is no longer offered it.
+- Two failures: the new route `neon_medium` (`gemini-4-neon` at `medium`, on
+  Antigravity), by rule; it spends no codex quota. When `agy` is unavailable
+  (missing, auth, quota) the same lane reruns once on codex as Sol at `medium`,
+  under the same route id. If codex is unavailable as well, exit 3.
+- Three failures (previously two): `claude_opus_high`, with the Fable consult
+  that three failures already triggered.
+- A lane fails over at most once. `FABLE_AGY_FAILOVER` still governs only
+  codex → Gemini 4 Hydrogen.
 
 ## 6.4.0
 

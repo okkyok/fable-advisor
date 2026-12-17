@@ -17,7 +17,8 @@
 # Codex routes (scripts/fable-route.py): luna_low = light model at low,
 # terra_low = default model at FABLE_CODEX_DEFAULT_EFFORT, terra_medium = deep
 # model at medium (a narrow retry, never a default), sol_medium = strong model at
-# FABLE_CODEX_STRONG_EFFORT.
+# FABLE_CODEX_STRONG_EFFORT. neon_medium = FABLE_NEON_MODEL at FABLE_NEON_EFFORT on
+# Antigravity (agy): the route after two failures; unavailable -> sol_medium.
 : "${FABLE_CODEX_DEFAULT_MODEL:=gpt-6.1-terra}" # default worker (terra_low)
 : "${FABLE_CODEX_DEFAULT_EFFORT:=low}"          # the terra_low effort
 : "${FABLE_CODEX_LIGHT_MODEL:=gpt-6-luna}"      # mechanical worker (luna_low)
@@ -33,6 +34,8 @@
 : "${FABLE_AGY_FAILOVER:=on}"                # on | off: codex unavailable -> one agy run (codex-lane.sh)
 : "${FABLE_AGY_MODEL:=gemini-4-hydrogen}"      # Antigravity failover worker; agy appends -<effort>
 : "${FABLE_AGY_EFFORT:=high}"                  # low | medium | high | xhigh
+: "${FABLE_NEON_MODEL:=gemini-4-neon}"          # escalation worker (neon_medium) on agy; agy appends -<effort>
+: "${FABLE_NEON_EFFORT:=medium}"               # the neon_medium effort: low | medium | high | xhigh
 : "${FABLE_SENIOR_MODEL:=opus}"                # senior worker (claude_opus_high) and senior reviewer (opus_review)
 : "${FABLE_FRONTIER_MODEL:=claude-fable-5-2}"  # frontier advisor (consult_first, fable_review); pinned in agents/fable-advisor.md too
 
@@ -69,6 +72,7 @@ export FABLE_CODEX_DEFAULT_MODEL FABLE_CODEX_DEFAULT_EFFORT FABLE_CODEX_LIGHT_MO
        FABLE_CODEX_STRONG_MODEL FABLE_CODEX_STRONG_EFFORT \
        FABLE_CODEX_DEEP_MODEL FABLE_CODEX_DEEP_EFFORT \
        FABLE_AGY_FAILOVER FABLE_AGY_MODEL FABLE_AGY_EFFORT \
+       FABLE_NEON_MODEL FABLE_NEON_EFFORT \
        FABLE_SENIOR_MODEL FABLE_FRONTIER_MODEL \
        FABLE_LEDGER FABLE_JEV_MODE FABLE_JEV_MIN_CONFIDENCE FABLE_JEV_TIMEOUT FABLE_JEV_BACKEND \
        FABLE_IMAJEV_MODE FABLE_IMAJEV_URL FABLE_IMAJEV_TIMEOUT FABLE_IMAJEV_MIN_CONFIDENCE \
