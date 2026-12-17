@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034,SC2209  # variables are read inside check's eval strings
-# Offline test suite: routing policy 5.11.0 (acceptance states, verify_required, quality gates; terra_medium eligibility, claude_opus_high
+# Offline test suite: routing policy 5.12.0 (acceptance states, verify_required, quality gates; terra_medium eligibility, claude_opus_high
 # escalation, Fable consult triggers, strict scope), Jev modes and fallbacks,
 # review gate (self/opus/fable), ledger and the policy-versioned report,
 # backfill, the codex lane's model/effort, expected/strict scope, harness
@@ -115,27 +115,22 @@ check "jev-cli backend accepted when confident" '[ "$(field "$r" actual_route)" 
 reset_jev; export STUB_CHOICE=sol_medium STUB_CONF=0.9
 r=$(route active '{"objective":"Rework cache invalidation across three services","file_count":6,"multi_component":true,"verification_available":true,"prior_failures":1}')
 check "after one failure a confident Jev cannot pick sol_medium" '[ "$(field "$r" actual_route)|$(field "$r" jev_reason)" = "terra_low|unknown_choice" ]' "$r"
-r=$(route off '{"file_count":4,"multi_component":true,"verification_available":true,"prior_failures":2}' --route sol_medium)
-check "sol_medium maps to gpt-6.2-sol at medium" '[ "$(field "$r" model)/$(field "$r" effort)" = gpt-6.2-sol/medium ]' "$r"
-r=$(FABLE_CODEX_STRONG_EFFORT=high route off '{"file_count":4,"multi_component":true,"verification_available":true,"prior_failures":2}' --route sol_medium)
-check "sol_medium effort is configurable" '[ "$(field "$r" model)/$(field "$r" effort)" = gpt-6.2-sol/high ]' "$r"
-r=$(route off '{"file_count":4,"multi_component":true,"verification_available":true,"prior_failures":2}' --route sol_high)
-check "legacy --route sol_high is canonicalized to sol_medium" '[ "$(field "$r" actual_route)|$(field "$r" model)|$(field "$r" effort)|$(field "$r" route_alias)" = "sol_medium|gpt-6.2-sol|medium|sol_high" ]' "$r"
+for alias in sol_medium sol_high; do for fails in 0 1 2; do
+  : >"$T/refused-ledger"
+  r=$(FABLE_LEDGER="$T/refused-ledger" route off "{\"file_count\":4,\"multi_component\":true,\"verification_available\":true,\"prior_failures\":$fails}" --route $alias); rc=$?
+  check "--route $alias after $fails failure(s) stops: exit 2, no lane_args, no ledger line" '[ $rc -eq 2 ] && [ "$(field "$r" event)" = refused ] && [ "$(field "$r" override_rejected)" = sol_medium_failover_only ] && ! grep -q lane_args <<<"$r" && [ ! -s "$T/refused-ledger" ]' "$r"
+done; done
 if route off '{}' --route luna_high >"$T/invalid-route.out" 2>&1; then
   check "retired luna_high route is refused" false "unexpected success"
 else
   check "retired luna_high route is refused" 'grep -q "invalid choice" "$T/stderr"' "$(cat "$T/invalid-route.out")"
 fi
-r=$(route off '{"file_count":4,"multi_component":true,"verification_available":true}' --route sol_medium)
-check "first-attempt sol_medium refused for caller" '[ "$(field "$r" actual_route)|$(field "$r" override_rejected)" = "terra_low|sol_medium_needs_two_failures" ]' "$r"
-r=$(route off '{"file_count":4,"multi_component":true,"verification_available":true}' --route sol_high)
-rs=$(route off '{"file_count":4,"multi_component":true,"verification_available":true,"prior_failures":1}' --route=sol_medium); rn=$(route off '{"file_count":4,"verification_available":true,"prior_failures":1}' --route neon_medium)
-check "one failure: sol_medium and neon_medium are still refused" '[ "$(field "$rs" actual_route)|$(field "$rs" override_rejected)|$(field "$rn" override_rejected)" = "terra_low|sol_medium_needs_two_failures|neon_medium_needs_two_failures" ]' "$rs $rn"
-check "first-attempt sol_high alias refused for caller" '[ "$(field "$r" actual_route)|$(field "$r" override_rejected)" = "terra_low|sol_medium_needs_two_failures" ]' "$r"
+r=$(route off '{"file_count":4,"multi_component":true,"verification_available":true,"prior_failures":1}' --route neon_medium); rc=$?
+check "one failure: neon_medium is still refused" '[ "$rc|$(field "$r" router_route)|$(field "$r" override_rejected)" = "2|terra_low|neon_medium_needs_two_failures" ]' "$r"
 r=$(route off '{"file_count":1,"verification_available":true,"prior_failures":1}' --route terra_medium)
 check "eligible terra_medium retry uses Terra medium deep_worker" '[ "$(field "$r" actual_route)|$(field "$r" model)|$(field "$r" effort)|$(field "$r" role)" = "terra_medium|gpt-6.1-terra|medium|deep_worker" ]' "$r"
-r=$(route off '{"file_count":1,"verification_available":true}' --route terra_medium)
-check "ineligible terra_medium is refused" '[ "$(field "$r" actual_route)|$(field "$r" override_rejected)" = "terra_low|terra_medium_ineligible" ]' "$r"
+r=$(route off '{"file_count":1,"verification_available":true}' --route terra_medium); rc=$?
+check "ineligible terra_medium is refused" '[ "$rc|$(field "$r" router_route)|$(field "$r" override_rejected)" = "2|terra_low|terra_medium_ineligible" ] && ! grep -q lane_args <<<"$r"' "$r"
 printf '%s' '{"file_count":1,"verification_available":true,"prior_failures":1}' | python3 "$S/fable-route.py" route --route luna_max >/dev/null 2>&1; rc=$?
 check "--route luna_max is refused as an unknown route" '[ $rc -ne 0 ]'
 
@@ -155,10 +150,8 @@ r=$(route active '{"file_count":3,"prior_failures":2,"verification_available":tr
 check "two failures -> neon_medium (codex-implementer, gemini-4-neon, medium, agy), Jev skipped" '[ "$(field "$r" actual_route)/$(field "$r" lane)/$(field "$r" model)/$(field "$r" effort)" = neon_medium/codex-implementer/gemini-4-neon/medium ] && grep -q -- "--engine agy" <<<"$(field "$r" lane_args)" && [ "$(field "$r" jev_status)" = skipped ] && [ ! -e "$STUB_JEV_MARK" ]' "$r"
 r=$(route active '{"file_count":3,"context_bound":true}')
 check "context-bound -> self" '[ "$(field "$r" actual_route)" = self ]' "$r"
-r=$(route off "$RISKY" --route luna_low)
-check "caller override below the risk floor is refused" '[ "$(field "$r" actual_route)" = terra_low ] && [ "$(field "$r" override_rejected)" = below_risk_floor ]' "$r"
-r=$(route off '{"file_count":4,"multi_component":true,"verification_available":true,"prior_failures":2}' --route sol_medium)
-check "caller may choose sol_medium explicitly after two failures" '[ "$(field "$r" actual_route)/$(field "$r" decided_by)" = sol_medium/caller ]' "$r"
+r=$(route off "$RISKY" --route luna_low); rc=$?
+check "caller override below the risk floor is refused" '[ "$rc|$(field "$r" router_route)|$(field "$r" override_rejected)" = "2|terra_low|below_risk_floor" ] && ! grep -q lane_args <<<"$r"' "$r"
 r=$(route off '{"file_count":2,"schema_change":true,"verification_available":true}')
 check "schema change asks for a fable-advisor consult first" '[ "$(field "$r" consult_first)" = fable-advisor ]' "$r"
 reset_jev; export STUB_CHOICE=luna_low STUB_CONF=0.91
@@ -166,10 +159,10 @@ r=$(route active '{"file_count":9,"interface_change":true,"multi_component":true
 check "interface/multi-component work cannot be sent to luna_low by Jev" '[ "$(field "$r" actual_route)/$(field "$r" floor)" = terra_low/terra_low ]' "$r"
 r=$(route active '{"objective":"unknown size","verification_available":true}')
 check "unknown file_count keeps the floor at terra_low" '[ "$(field "$r" actual_route)" = terra_low ]' "$r"
-r=$(route off '{"file_count":3,"prior_failures":2,"verification_available":true}' --route terra_low)
-check "after two failures an override below the escalation tier is refused" '[ "$(field "$r" actual_route)" = neon_medium ] && [ "$(field "$r" override_rejected)" = below_risk_floor ]' "$r"
-r=$(route off '{"file_count":3,"prior_failures":2,"verification_available":true}' --route self)
-check "after two failures --route self is refused too" '[ "$(field "$r" actual_route)" = neon_medium ]' "$r"
+r=$(route off '{"file_count":3,"prior_failures":2,"verification_available":true}' --route terra_low); rc=$?
+check "after two failures an override below the escalation tier is refused" '[ "$rc|$(field "$r" router_route)|$(field "$r" override_rejected)" = "2|neon_medium|below_risk_floor" ] && ! grep -q lane_args <<<"$r"' "$r"
+r=$(route off '{"file_count":3,"prior_failures":2,"verification_available":true}' --route self); rc=$?
+check "after two failures --route self is refused too" '[ "$rc|$(field "$r" router_route)|$(field "$r" override_rejected)" = "2|neon_medium|below_risk_floor" ] && ! grep -q lane_args <<<"$r"' "$r"
 r=$(route off "$MIDDLE" --route self)
 check "--route self is honoured otherwise" '[ "$(field "$r" actual_route)" = self ]' "$r"
 reset_jev; export STUB_CHOICE=gpt_ultra STUB_CONF=0.9
@@ -233,10 +226,10 @@ for broad in '"multi_component":true' '"interface_change":true' '"security_sensi
 done
 r=$(route active '{"file_count":1,"verification_available":true,"prior_failures":1}' --route terra_medium)
 check "caller may pick terra_medium for an eligible retry" '[ "$(field "$r" actual_route)|$(field "$r" decided_by)|$(field "$r" effort)" = "terra_medium|caller|medium" ]' "$r"
-r=$(route off "$MIDDLE" --route terra_medium)
-check "first attempt: caller --route terra_medium is refused (terra_medium_ineligible)" '[ "$(field "$r" actual_route)|$(field "$r" override_rejected)" = "terra_low|terra_medium_ineligible" ]' "$r"
-r=$(route off '{"file_count":2,"verification_available":true,"prior_failures":1,"multi_component":true}' --route terra_medium)
-check "broad retry: caller --route terra_medium is refused" '[ "$(field "$r" override_rejected)" = terra_medium_ineligible ]' "$r"
+r=$(route off "$MIDDLE" --route terra_medium); rc=$?
+check "first attempt: caller --route terra_medium is refused (terra_medium_ineligible)" '[ "$rc|$(field "$r" router_route)|$(field "$r" override_rejected)" = "2|terra_low|terra_medium_ineligible" ] && ! grep -q lane_args <<<"$r"' "$r"
+r=$(route off '{"file_count":2,"verification_available":true,"prior_failures":1,"multi_component":true}' --route terra_medium); rc=$?
+check "broad retry: caller --route terra_medium is refused" '[ "$rc|$(field "$r" router_route)|$(field "$r" override_rejected)" = "2|terra_low|terra_medium_ineligible" ] && ! grep -q lane_args <<<"$r" && grep -q "REFUSED: --route terra_medium" <<<"$r"' "$r"
 reset_jev; export STUB_CHOICE=terra_medium STUB_CONF=0.99
 r=$(route active "$MIDDLE")
 check "first attempt: Jev is offered luna_low/terra_low only; sol_medium and terra_medium refused" '[ "$(offered)" = "luna_low terra_low" ] && [ "$(field "$r" actual_route)|$(field "$r" jev_reason)" = "terra_low|unknown_choice" ]' "$r $(offered)"
@@ -271,7 +264,7 @@ assert set(m.REVIEW_JEV_OPTIONS)=={\"self_review\",\"opus_review\"}
 printf '%s' "$MIDDLE" | python3 "$S/fable-route.py" route --route claude_fable >/dev/null 2>"$T/stderr"; rc=$?
 check "--route claude_fable is refused with a pointer to its replacement" '[ $rc -eq 2 ] && grep -q claude_opus_high "$T/stderr"' "$(cat "$T/stderr")"
 r=$(route off "$MIDDLE")
-check "every new decision carries policy_version 5.11.0" '[ "$(field "$r" policy_version)" = 5.11.0 ] && [ "$(field "$(last_line)" policy_version)" = 5.11.0 ]' "$r"
+check "every new decision carries policy_version 5.12.0" '[ "$(field "$r" policy_version)" = 5.12.0 ] && [ "$(field "$(last_line)" policy_version)" = 5.12.0 ]' "$r"
 reset_jev; export STUB_CHOICE=terra_low STUB_CONF=0.9
 route active '{"file_count":2,"verification_available":true,"prior_failures":1,"opus_failed":false,"architectural_deadlock":false,"judgment_dominated":false}' >/dev/null
 sent=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["stdin"])' "$STUB_JEV_LOG")
@@ -312,7 +305,7 @@ v=$(review active '{"file_count":5,"lines_changed":900,"verification_passed":tru
 check "Jev review options are self_review/opus_review only" '[ "$(offered)" = "self_review opus_review" ]' "$(offered)"
 check "Jev cannot choose fable_review, even at 0.99" '[ "$(field "$v" review)|$(field "$v" jev_reason)" = "self_review|unknown_choice" ]' "$v"
 v=$(STUB_CHOICE=opus_review review shadow '{"file_count":5,"lines_changed":900,"verification_passed":true}')
-check "shadow review: Jev's opus_review is logged, review stays self_review" '[ "$(field "$v" review)|$(field "$v" jev_route)|$(field "$v" jev_status)|$(field "$v" policy_version)" = "self_review|opus_review|shadow|5.11.0" ]' "$v"
+check "shadow review: Jev's opus_review is logged, review stays self_review" '[ "$(field "$v" review)|$(field "$v" jev_route)|$(field "$v" jev_status)|$(field "$v" policy_version)" = "self_review|opus_review|shadow|5.12.0" ]' "$v"
 
 echo "Ledger and report"
 reset_jev; export STUB_CHOICE=luna_low STUB_CONF=0.91
@@ -335,7 +328,7 @@ python3 "$S/routing-report.py" >/dev/null 2>"$T/rep-err"; rc=$?
 check "report survives malformed ledger rows" '[ $rc -eq 0 ]' "$(cat "$T/rep-err")"
 o=$(python3 "$S/fable-route.py" outcome --id "$id" --outcome retry --attempts 2 2>&1); rc=$?
 check "outcome still records against a malformed ledger" '[ $rc -eq 0 ] && [ "$(field "$o" legacy_route)" = terra_low ]' "$o"
-check "an outcome inherits its decision's policy_version" '[ "$(field "$o" policy_version)" = 5.11.0 ]' "$o"
+check "an outcome inherits its decision's policy_version" '[ "$(field "$o" policy_version)" = 5.12.0 ]' "$o"
 echo '{"event":"decision","id":"pre54","legacy_route":"claude_fable","actual_route":"claude_fable","lane":"implementer","model":"fable"}' >> "$FABLE_LEDGER"
 o=$(python3 "$S/fable-route.py" outcome --id pre54 --outcome success 2>&1)
 check "an outcome on a pre-5.4 decision stays unversioned (historical), route kept" '[ -z "$(field "$o" policy_version)" ] && [ "$(field "$o" actual_route)" = claude_fable ]' "$o"
@@ -377,23 +370,23 @@ MIX="$T/mixed.jsonl"
   echo '{"event":"attempt","id":"n56","policy_version":"5.5.0","lane_status":"ok","verify":"fail","duration_s":90,"model":"gpt-6-luna","effort":"high"}'
   echo '{"event":"attempt","id":"n56","policy_version":"5.5.0","lane_status":"ok","verify":"pass","duration_s":60,"model":"gpt-6-luna","effort":"high"}'
   # v5.6 rows: current policy evidence, kept distinct from the 5.5 history
-  echo '{"event":"decision","id":"n65","policy_version":"5.11.0","legacy_route":"claude_opus_high","actual_route":"claude_opus_high","jev_mode":"shadow","jev_status":"skipped","lane":"implementer","model":"opus","effort":"medium"}'
-  echo '{"event":"outcome","id":"n65","policy_version":"5.11.0","actual_route":"claude_opus_high","model":"opus","effort":"medium","outcome":"success","attempts":1,"duration_s":300,"reviewer":"opus-reviewer","reviewer_model":"opus","reviewer_effort":"medium","review_verdict":"fix_first","review_findings":2}'
-  echo '{"event":"decision","id":"n66","policy_version":"5.11.0","legacy_route":"terra_low","actual_route":"terra_low","jev_mode":"shadow","jev_status":"shadow","jev_route":"terra_low","jev_confidence":0.9,"lane":"codex-implementer","model":"gpt-6-luna","effort":"high"}'
-  echo '{"event":"attempt","id":"n66","policy_version":"5.11.0","lane_status":"ok","verify":"fail","duration_s":90,"model":"gpt-6-luna","effort":"high"}'
-  echo '{"event":"attempt","id":"n66","policy_version":"5.11.0","lane_status":"ok","verify":"pass","duration_s":60,"model":"gpt-6-luna","effort":"high"}'
+  echo '{"event":"decision","id":"n65","policy_version":"5.12.0","legacy_route":"claude_opus_high","actual_route":"claude_opus_high","jev_mode":"shadow","jev_status":"skipped","lane":"implementer","model":"opus","effort":"medium"}'
+  echo '{"event":"outcome","id":"n65","policy_version":"5.12.0","actual_route":"claude_opus_high","model":"opus","effort":"medium","outcome":"success","attempts":1,"duration_s":300,"reviewer":"opus-reviewer","reviewer_model":"opus","reviewer_effort":"medium","review_verdict":"fix_first","review_findings":2}'
+  echo '{"event":"decision","id":"n66","policy_version":"5.12.0","legacy_route":"terra_low","actual_route":"terra_low","jev_mode":"shadow","jev_status":"shadow","jev_route":"terra_low","jev_confidence":0.9,"lane":"codex-implementer","model":"gpt-6-luna","effort":"high"}'
+  echo '{"event":"attempt","id":"n66","policy_version":"5.12.0","lane_status":"ok","verify":"fail","duration_s":90,"model":"gpt-6-luna","effort":"high"}'
+  echo '{"event":"attempt","id":"n66","policy_version":"5.12.0","lane_status":"ok","verify":"pass","duration_s":60,"model":"gpt-6-luna","effort":"high"}'
 } > "$MIX"
 rep=$(python3 "$S/routing-report.py" --ledger "$MIX" --json 2>&1); rc=$?
 check "report reads a mixed v5.3/v5.4/v5.5/v5.6 ledger (historical claude_fable rows included)" '[ $rc -eq 0 ]' "$rep"
-check "policy_version_distribution separates pre-5.4, 5.4.0, 5.5.0 and 5.11.0" 'python3 -c "
+check "policy_version_distribution separates pre-5.4, 5.4.0, 5.5.0 and 5.12.0" 'python3 -c "
 import json,sys; d=json.loads(sys.argv[1]); p=d[\"policy_version_distribution\"]
-assert p[\"decision\"]=={\"pre-5.4\":3,\"5.4.0\":4,\"5.5.0\":2,\"5.11.0\":2}, p
-assert p[\"attempt\"]=={\"pre-5.4\":2,\"5.4.0\":6,\"5.5.0\":2,\"5.11.0\":2}, p   # a 5.3 decision keeps its late 5.4-stamped attempt
-assert set(d[\"by_policy_version\"])=={\"pre-5.4\",\"5.4.0\",\"5.5.0\",\"5.11.0\"} and d[\"current_policy_version\"]==\"5.11.0\"
+assert p[\"decision\"]=={\"pre-5.4\":3,\"5.4.0\":4,\"5.5.0\":2,\"5.12.0\":2}, p
+assert p[\"attempt\"]=={\"pre-5.4\":2,\"5.4.0\":6,\"5.5.0\":2,\"5.12.0\":2}, p   # a 5.3 decision keeps its late 5.4-stamped attempt
+assert set(d[\"by_policy_version\"])=={\"pre-5.4\",\"5.4.0\",\"5.5.0\",\"5.12.0\"} and d[\"current_policy_version\"]==\"5.12.0\"
 " "$rep"' "$rep"
 check "headline Jev stats are current-policy only; every policy keeps its own section" 'python3 -c "
 import json,sys; d=json.loads(sys.argv[1]); cur=d[\"current_policy\"]; c=d[\"by_policy_version\"][\"5.4.0\"]; old=d[\"by_policy_version\"][\"pre-5.4\"]
-assert cur==d[\"by_policy_version\"][\"5.11.0\"] and cur[\"total_decisions\"]==2 and cur[\"jev\"][\"consulted\"]==1, cur[\"jev\"]
+assert cur==d[\"by_policy_version\"][\"5.12.0\"] and cur[\"total_decisions\"]==2 and cur[\"jev\"][\"consulted\"]==1, cur[\"jev\"]
 assert cur[\"jev\"][\"agreement_with_legacy\"]==1.0, cur[\"jev\"]
 assert c[\"jev\"][\"consulted\"]==3 and old[\"jev\"][\"consulted\"]==2, (c[\"jev\"], old[\"jev\"])
 assert c[\"jev\"][\"agreement_with_legacy\"]==0.0 and old[\"jev\"][\"agreement_with_legacy\"]==0.5, (c[\"jev\"], old[\"jev\"])
@@ -498,8 +491,8 @@ r=$(dual off shadow '{"file_count":1,"mechanical":true,"verification_available":
 check "obvious case: Imajev skipped too, never contacted" '[ "$(field "$r" imajev_status)|$(field "$r" actual_route)" = "skipped|luna_low" ] && [ ! -e "$STUB_IMAJEV_MARK" ] && ! grep -q imajev_input <<<"$r"' "$r"
 r=$(dual shadow shadow '{"file_count":3,"prior_failures":2,"verification_available":true}')
 check "hard rule (two failures): both skipped, neither contacted" '[ "$(field "$r" jev_status)|$(field "$r" imajev_status)|$(field "$r" actual_route)" = "skipped|skipped|neon_medium" ] && [ ! -e "$STUB_IMAJEV_MARK" ] && [ ! -e "$STUB_JEV_MARK" ]' "$r"
-r=$(dual shadow shadow '{"file_count":4,"multi_component":true,"verification_available":true,"prior_failures":2}' --route sol_medium)
-check "caller override: neither model is asked, as before" '[ "$(field "$r" actual_route)|$(field "$r" decided_by)" = "sol_medium|caller" ] && [ -z "$(field "$r" imajev_status)" ] && [ ! -e "$STUB_IMAJEV_MARK" ]' "$r"
+r=$(dual shadow shadow '{"file_count":4,"multi_component":true,"verification_available":true,"prior_failures":2}' --route neon_medium)
+check "caller override: neither model is asked, as before" '[ "$(field "$r" actual_route)|$(field "$r" decided_by)" = "neon_medium|caller" ] && [ -z "$(field "$r" imajev_status)" ] && [ ! -e "$STUB_IMAJEV_MARK" ]' "$r"
 
 echo "Imajev shadow: Jev and Imajev get the same decision"
 reset_jev; reset_imajev; export STUB_CHOICE=terra_low STUB_CONF=0.9
@@ -540,7 +533,7 @@ assert r[\"ok\"] is False and r[\"reason\"]==\"state_too_large\", r
 reset_jev; reset_imajev; export STUB_CHOICE=terra_medium STUB_CONF=0.9; imajev_says '{"choice":"claude_opus_high","conf":0.88}'
 r=$(dual shadow shadow "$NARROW")
 check "after one failure both are offered the same three routes (terra_medium eligible)" 'same_decision "$(last_line)" && [ "$(offered)" = "terra_low terra_medium claude_opus_high" ]' "$(offered)"
-check "dual shadow: one decision id carries both answers; the route stays deterministic" '[ "$(field "$r" jev_route)|$(field "$r" imajev_route)|$(field "$r" actual_route)|$(field "$r" decided_by)|$(field "$r" policy_version)" = "terra_medium|claude_opus_high|terra_low|legacy|5.11.0" ] && [ "$(grep -c "\"id\":\"$(field "$r" id)\"" "$FABLE_LEDGER")" -eq 1 ]' "$r"
+check "dual shadow: one decision id carries both answers; the route stays deterministic" '[ "$(field "$r" jev_route)|$(field "$r" imajev_route)|$(field "$r" actual_route)|$(field "$r" decided_by)|$(field "$r" policy_version)" = "terra_medium|claude_opus_high|terra_low|legacy|5.12.0" ] && [ "$(grep -c "\"id\":\"$(field "$r" id)\"" "$FABLE_LEDGER")" -eq 1 ]' "$r"
 
 echo "Imajev shadow: failures cost only Imajev's answer"
 reset_jev; export STUB_CHOICE=terra_low STUB_CONF=0.9
@@ -630,16 +623,16 @@ check "backfill with Terra low floor skips both models as single_option" '[ "$(f
 
 echo "Imajev shadow: report"
 H2H="$T/h2h.jsonl"
-{ D='"event":"decision","policy_version":"5.11.0","jev_mode":"shadow","imajev_mode":"shadow","legacy_route":"terra_low","actual_route":"terra_low"'
+{ D='"event":"decision","policy_version":"5.12.0","jev_mode":"shadow","imajev_mode":"shadow","legacy_route":"terra_low","actual_route":"terra_low"'
   echo "{$D,\"id\":\"h1\",\"jev_status\":\"shadow\",\"jev_route\":\"terra_low\",\"jev_confidence\":0.9,\"jev_latency_ms\":400,\"jev_would_accept\":true,\"jev_input\":{\"file_count\":4,\"multi_component\":true},\"imajev_status\":\"shadow\",\"imajev_route\":\"sol_medium\",\"imajev_confidence\":0.85,\"imajev_latency_ms\":100,\"imajev_would_accept\":true,\"imajev_abstained\":false,\"imajev_unknown_probability\":0.02,\"imajev_probabilities\":{\"terra_low\":0.1,\"sol_medium\":0.88,\"luna_low\":0.02},\"imajev_input\":{\"file_count\":4,\"multi_component\":true},\"imajev_experiment_tag\":\"mlx-4b-rot4-cal\",\"imajev_model\":\"imajev-4b\"}"
-  echo '{"event":"attempt","id":"h1","policy_version":"5.11.0","lane_status":"ok","duration_s":100,"model":"gpt-6-luna","effort":"high"}'
-  echo '{"event":"outcome","id":"h1","policy_version":"5.11.0","actual_route":"terra_low","jev_status":"shadow","jev_route":"terra_low","imajev_status":"shadow","imajev_route":"sol_medium","outcome":"success","attempts":1}'
+  echo '{"event":"attempt","id":"h1","policy_version":"5.12.0","lane_status":"ok","duration_s":100,"model":"gpt-6-luna","effort":"high"}'
+  echo '{"event":"outcome","id":"h1","policy_version":"5.12.0","actual_route":"terra_low","jev_status":"shadow","jev_route":"terra_low","imajev_status":"shadow","imajev_route":"sol_medium","outcome":"success","attempts":1}'
   echo "{$D,\"id\":\"h2\",\"jev_status\":\"shadow\",\"jev_route\":\"terra_low\",\"jev_confidence\":0.95,\"jev_latency_ms\":300,\"jev_input\":{\"file_count\":2},\"imajev_status\":\"shadow\",\"imajev_route\":\"terra_low\",\"imajev_confidence\":0.95,\"imajev_latency_ms\":200,\"imajev_would_accept\":true,\"imajev_abstained\":false,\"imajev_unknown_probability\":0.01,\"imajev_input\":{\"file_count\":2},\"imajev_experiment_tag\":\"mlx-4b-rot4-cal\"}"
   echo "{$D,\"id\":\"h3\",\"jev_status\":\"shadow\",\"jev_route\":\"sol_medium\",\"jev_confidence\":0.8,\"jev_latency_ms\":600,\"jev_input\":{\"file_count\":2},\"imajev_status\":\"shadow\",\"imajev_reason\":\"abstained\",\"imajev_route\":\"terra_low\",\"imajev_confidence\":0.3,\"imajev_latency_ms\":150,\"imajev_would_accept\":false,\"imajev_abstained\":true,\"imajev_unknown_probability\":0.7,\"imajev_input\":{\"file_count\":2},\"imajev_experiment_tag\":\"mlx-4b-rot1-cal\"}"
   echo "{$D,\"id\":\"h4\",\"backfilled\":true,\"jev_status\":\"fallback\",\"jev_reason\":\"timeout\",\"imajev_status\":\"shadow\",\"imajev_route\":\"luna_low\",\"imajev_confidence\":0.9,\"imajev_latency_ms\":90,\"imajev_would_accept\":true,\"imajev_abstained\":false}"
   echo "{$D,\"id\":\"h5\",\"jev_status\":\"shadow\",\"jev_route\":\"terra_low\",\"jev_confidence\":0.9,\"jev_latency_ms\":350,\"imajev_status\":\"fallback\",\"imajev_reason\":\"unavailable\",\"imajev_latency_ms\":2}"
   echo "{$D,\"id\":\"h6\",\"jev_status\":\"skipped\",\"imajev_status\":\"skipped\"}"
-  echo '{"event":"review","id":"h1","policy_version":"5.11.0","legacy_review":"self_review","review":"self_review","jev_status":"shadow","jev_route":"self_review","imajev_status":"shadow","imajev_route":"opus_review","imajev_confidence":0.9}'
+  echo '{"event":"review","id":"h1","policy_version":"5.12.0","legacy_review":"self_review","review":"self_review","jev_status":"shadow","jev_route":"self_review","imajev_status":"shadow","imajev_route":"opus_review","imajev_confidence":0.9}'
   echo '{"event":"decision","id":"o1","policy_version":"5.4.0","legacy_route":"terra_low","actual_route":"terra_low","jev_status":"shadow","jev_route":"terra_low","imajev_status":"shadow","imajev_route":"sol_medium","imajev_confidence":0.9}'
 } > "$H2H"
 rep=$(python3 "$S/routing-report.py" --ledger "$H2H" --json 2>&1); rc=$?
@@ -921,7 +914,7 @@ assert c[\"codex_decisions_without_lane_run\"]>=1 and c[\"open_decisions_recent\
 " "$rep"' "$rep"
 
 ALIAS_REPORT="$T/route-aliases.jsonl"
-printf '%s\n' '{"event":"decision","policy_version":"5.11.0","actual_route":"sol_high"}' '{"event":"decision","policy_version":"5.11.0","actual_route":"sol_medium"}' '{"event":"decision","policy_version":"5.11.0","actual_route":"luna_max"}' '{"event":"decision","policy_version":"5.11.0","actual_route":"luna_high"}' > "$ALIAS_REPORT"
+printf '%s\n' '{"event":"decision","policy_version":"5.12.0","actual_route":"sol_high"}' '{"event":"decision","policy_version":"5.12.0","actual_route":"sol_medium"}' '{"event":"decision","policy_version":"5.12.0","actual_route":"luna_max"}' '{"event":"decision","policy_version":"5.12.0","actual_route":"luna_high"}' > "$ALIAS_REPORT"
 rep=$(python3 "$S/routing-report.py" --ledger "$ALIAS_REPORT" --json)
 check "report folds sol_high into sol_medium and preserves old luna_max and luna_high rows" 'python3 -c "
 import json,sys; d=json.loads(sys.argv[1])[\"current_policy\"][\"route_distribution\"]
@@ -979,7 +972,7 @@ check "default model at xhigh backfill is unmapped, never folded into terra_low"
 discard "$out"
 out=$("$S/codex-lane.sh" --spec "$T/spec-bf" --files src/mul.py --repo "$REPO" --effort high 2>/dev/null)
 d=$(dec "$(field "$(last_attempt)" id)")
-check "Terra high backfill is unmapped, policy_version on decision and attempt" '[ "$(field "$d" actual_route)|$(field "$d" policy_version)|$(field "$(last_attempt)" policy_version)" = "unmapped|5.11.0|5.11.0" ]' "$d"
+check "Terra high backfill is unmapped, policy_version on decision and attempt" '[ "$(field "$d" actual_route)|$(field "$d" policy_version)|$(field "$(last_attempt)" policy_version)" = "unmapped|5.12.0|5.12.0" ]' "$d"
 discard "$out"
 out=$("$S/codex-lane.sh" --spec "$T/spec-bf" --files src/mul.py --repo "$REPO" --effort low 2>/dev/null)
 d=$(dec "$(field "$(last_attempt)" id)")
@@ -1231,7 +1224,7 @@ check "outcome records GUARDRAIL proposals and the latest verify state" '[ "$(fi
 PATH="$CODEXBIN:$BASE"
 
 cat > "$T/harness-ledger.jsonl" <<'EOF'
-{"event":"decision","id":"h1","policy_version":"5.11.0","verify_required":true}
+{"event":"decision","id":"h1","policy_version":"5.12.0","verify_required":true}
 {"event":"attempt","id":"h1","lane_status":"ok","verify":"pass","gate_changes":2}
 {"event":"attempt","id":"h1","lane_status":"error","verify":"infra_error"}
 {"event":"attempt","id":"h1","lane_status":"timeout"}
@@ -1246,7 +1239,7 @@ rep=$(python3 "$S/routing-report.py" --ledger "$T/harness-ledger.jsonl" --json 2
 check "report summarizes acceptance harness evidence for the policy" 'python3 -c "
 import json,sys; d=json.loads(sys.argv[1]); h=d[\"current_policy\"][\"harness\"]
 assert h == {\"verify_required_decisions\":1, \"attempt_verify\":{\"pass\":1,\"infra_error\":1,\"none\":1}, \"blocked_for_missing_verify\":1, \"gate_change_attempts\":1, \"applies\":3, \"apply_verify_state\":{\"pass\":1,\"stale\":1,\"partial\":1}, \"apply_refused\":1, \"landed_unverified\":1, \"forced_applies\":1, \"verification_conflicts\":1, \"quality_gate_reviews\":1, \"guardrails_proposed\":2}, h
-assert d[\"policy_version_distribution\"][\"apply\"] == {\"5.11.0\":3}
+assert d[\"policy_version_distribution\"][\"apply\"] == {\"5.12.0\":3}
 " "$rep"' "$rep"
 
 echo "Acceptance harness 5.10: review follow-ups"

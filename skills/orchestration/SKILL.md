@@ -25,7 +25,7 @@ worth delegating" but "is there a reason this cannot go to codex".
 | Default worker (`luna_low` / `terra_low`) | `codex-implementer` → codex |
 | Deep worker (`terra_medium`) — narrow eligible retry | `codex-implementer` → codex |
 | Escalation worker (`neon_medium`) — after two failures | `codex-implementer` → Antigravity; unavailable → the lane reruns once as `sol_medium` |
-| Broad worker (`sol_medium`) — Neon's failover | `codex-implementer` → codex |
+| Broad worker (`sol_medium`) — Neon's automatic failover, never your choice | `codex-implementer` → codex |
 | Senior worker (`claude_opus_high`) | `implementer`, with the router's `model` on the spawn |
 | Senior reviewer (`opus_review`) | `opus-reviewer`, read-only |
 | Frontier advisor (`consult_first`, `fable_review`) | `fable-advisor`, read-only; reframes the problem, never implements |
@@ -59,11 +59,15 @@ JSON line. Print its `declare` line before you act on it. Pass `lane_args` to
 the lane unchanged. `consult_first: fable-advisor` means consult Fable before
 anyone implements; a replacement spec it returns is a new task (its failures
 start at zero), a patched spec keeps `prior_failures`. `--route <id>` records a choice of your own; the router
-refuses one that breaks a floor. Two choices are yours to make:
+refuses one that breaks a floor: exit 2, no `lane_args`, and no lane may start.
+Rerun without `--route`. After two failures pass no `--route`: the router gives
+`neon_medium`, and `sol_medium` is only its automatic failover. One choice is yours to make:
 
-- `--route sol_medium` instead of the router's `neon_medium` after two failures (`sol_high` remains a legacy alias; refused before two failures).
-- `--route terra_medium` on a retry the router marks `terra_medium_eligible` (refused on a first attempt), when the
+- `--route terra_medium` on a retry the router marks `terra_medium_eligible` (refused otherwise), when the
   failure was reasoning on a clear spec, not a missing requirement.
+
+Route first, launch in a separate call, and label the launch with the route in
+`declare`, not the one you asked for.
 
 ## Spec
 

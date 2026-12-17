@@ -61,7 +61,7 @@ decision state ──► hard rules ──obvious──────────�
                                       ambiguous ──► Jev (same gate) ──► self_review / opus_review
 ```
 
-The implementation routes form a ladder. `sol_high` is accepted as a legacy alias for `sol_medium`; reports fold both into `sol_medium`.
+The implementation routes form a ladder. `sol_high` is a legacy alias for `sol_medium`; reports fold both into `sol_medium`.
 
 ```
 luna_low ──► terra_low ──► 1 failure: terra_low, or terra_medium (narrow, verifiable)
@@ -75,7 +75,7 @@ luna_low ──► terra_low ──► 1 failure: terra_low, or terra_medium (na
 | `terra_low` | codex, `gpt-6.1-terra`, effort `low` | Ordinary implementation — the default and first retry. |
 | `terra_medium` | codex, `gpt-6.1-terra`, effort `medium` | A narrow retry: failed once, runnable verification, ≤ 3 files, not multi-component, no interface change, no risk flag. Never a first attempt. |
 | `neon_medium` | Antigravity `agy`, `gemini-4-neon`, effort `medium` (`FABLE_NEON_MODEL`/`FABLE_NEON_EFFORT`) | Two failed attempts. |
-| `sol_medium` | codex, `gpt-6.2-sol`, effort `medium` (`FABLE_CODEX_STRONG_EFFORT`) | `neon_medium`'s failover when Antigravity is unavailable, or the caller's choice; refused before two failures. |
+| `sol_medium` | codex, `gpt-6.2-sol`, effort `medium` (`FABLE_CODEX_STRONG_EFFORT`) | `neon_medium`'s failover when Antigravity is unavailable. Refused as a `--route` choice. |
 | `claude_opus_high` | `implementer`, `model: opus` (Opus 5.5), effort `high` | Three failed attempts, or judgment a spec cannot carry. Not "hard code". |
 | `self` | the orchestrator | Context-bound, or below the spawn floor. |
 
@@ -102,8 +102,9 @@ concurrency, irreversible, two failures) cannot be overridden by any Jev answer.
 Jev only ever sees the routes the task is eligible for: a first attempt is
 offered `luna_low`/`terra_low` when the floor allows both, or just
 `terra_low` when the floor requires it. `terra_medium` is refused on a
-first attempt, `neon_medium` and `sol_medium` before two failures, for Jev and caller
-overrides alike. After one failure, options are `terra_low`, `claude_opus_high`, and
+first attempt, `neon_medium` before two failures, and `sol_medium` always (it is only
+`neon_medium`'s failover), for Jev and caller overrides alike. A refused `--route`
+exits 2 without `lane_args`, so no lane starts. After one failure, options are `terra_low`, `claude_opus_high`, and
 `terra_medium` when eligible. Fable is never an
 option. When only one route remains, Jev and Imajev are skipped and the ledger
 records `skip_reason: single_option`. In review
@@ -359,6 +360,18 @@ Review in proportion to blast radius — Opus for risk, Fable only when the
 review itself is contested — and before reviewing compute the *silence
 gap*: what the change should have touched minus what it did, because a diff shows
 what changed and never what should have changed and didn't.
+
+## 6.6.0
+
+**A refused `--route` stops, and Sol is no longer a choice.** Policy 5.12.0. On
+2026-12-17 a session asked for `terra_medium`, was refused, and ran `terra_low`
+under the "terra_medium" label; after the second failure it chose `sol_medium`,
+so `neon_medium` never ran.
+
+- A refused `--route` exits 2 with `event: refused`, the reason and the route the
+  rules give, but no `lane_args` and no ledger line. It used to fall back to that route.
+- `--route sol_medium` (and `sol_high`) is always refused
+  (`sol_medium_failover_only`). `codex-lane.sh` still fails `neon_medium` over to Sol.
 
 ## 6.5.0
 
