@@ -17,7 +17,7 @@ Route ids are stable names; the models behind them are configuration
     terra_low         default worker                ordinary implementation (the default)
     terra_medium      deep worker                   narrow retry after one failure (gated)
     neon_medium         escalation worker (agy)       two failures; unavailable -> sol_medium
-    sol_medium        broad worker                  neon_medium's failover, or the caller's choice after two failures
+    sol_medium        broad worker                  neon_medium's failover only (codex-lane.sh); never routed to or chosen
     sol_high          legacy alias for sol_medium
     claude_opus_high  senior worker (implementer)   three failures, or judgment a spec cannot carry
     Fable             frontier advisor: consult_first / fable_review, never implements
@@ -49,7 +49,7 @@ import threading
 import time
 import uuid
 
-POLICY_VERSION = "5.11.0"  # bump whenever routes, rules, floors, Jev options or lane semantics change
+POLICY_VERSION = "5.12.0"  # bump whenever routes, rules, floors, Jev options or lane semantics change
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENTS_DIR = os.path.join(os.path.dirname(HERE), "agents")
 sys.dont_write_bytecode = True  # importing jev_route must not litter the plugin directory
@@ -394,8 +394,8 @@ def consult_reason(s):
 def route_floor(s):
     """The cheapest route nothing — Jev or caller — may go below.
 
-    Three failures pin claude_opus_high; two pin the escalation tier (neon_medium,
-    sol_medium). Anything that keeps a task off the
+    Three failures pin claude_opus_high; two pin the escalation route
+    (neon_medium). Anything that keeps a task off the
     mechanical_one_file rule (a risk flag, a failure, no verification, an
     interface change, several components, an unknown size) also keeps Jev and
     the caller off luna_low.
@@ -403,7 +403,7 @@ def route_floor(s):
     if failures(s) >= 3:
         return "claude_opus_high"
     if failures(s) == 2:
-        return "sol_medium"
+        return "neon_medium"
     if (high_risk(s) or failures(s) >= 1 or not flag(s, "verification_available")
             or flag(s, "interface_change") or flag(s, "multi_component") or s.get("file_count") is None):
         return "terra_low"
@@ -414,7 +414,7 @@ def below(route, floor):
     # `self` is outside the ranking: the orchestrator may take any task itself,
     # except one that has already failed twice (that belongs to the escalation routes).
     if route == "self":
-        return TIER[floor] >= TIER["sol_medium"]
+        return TIER[floor] >= TIER["neon_medium"]
     return route in TIER and TIER[route] < TIER[floor]
 
 
@@ -423,8 +423,10 @@ def route_refusal(route, s, floor):
     caller alike, so no confidence and no override gets past it."""
     if below(route, floor):
         return "below_risk_floor"
-    if route in ("neon_medium", "sol_medium") and failures(s) < 2:
-        return route + "_needs_two_failures"
+    if route == "sol_medium":
+        return "sol_medium_failover_only"
+    if route == "neon_medium" and failures(s) < 2:
+        return "neon_medium_needs_two_failures"
     if route == "terra_medium" and not terra_medium_eligible(s):
         return "terra_medium_ineligible"
     return None
@@ -673,7 +675,6 @@ def log_inputs(record, fields, state, mode, imode):
 def cmd_route(args, text):
     state, ignored = parse_state(text, ROUTE_FIELDS)
     mode, imode = jev_mode(), imajev_mode()
-    route_alias = args.route if args.route in ROUTE_ALIASES else None
     requested_route = ROUTE_ALIASES.get(args.route, args.route)
     legacy, rule, obvious = deterministic_route(state)
     floor = route_floor(state)
@@ -690,11 +691,14 @@ def cmd_route(args, text):
     if args.route:
         refusal = route_refusal(requested_route, state, floor)
         if refusal:
-            record["override_rejected"] = refusal
-        else:
-            actual, decided_by = requested_route, "caller"
-            if route_alias:
-                record["route_alias"] = route_alias
+            # Stop instead of running another route under the caller's label. No
+            # lane_args and no ledger line: nothing was decided, nothing may launch.
+            emit({"event": "refused", "override_rejected": refusal, "requested_route": args.route,
+                  "router_route": legacy,
+                  "declare": "REFUSED: --route %s (%s); no lane may start. Rerun without --route "
+                             "(the rules give %s)" % (args.route, refusal, legacy)})
+            sys.exit(2)
+        actual, decided_by = requested_route, "caller"
     elif mode != "off" or imode != "off":
         if obvious:
             skip(record, mode, imode)
