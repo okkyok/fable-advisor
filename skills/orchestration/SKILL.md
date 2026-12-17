@@ -14,7 +14,7 @@ worth delegating" but "is there a reason this cannot go to codex".
 
 1. **Context-bound** — writing the spec would cost more than doing it.
 2. **Below the spawn floor** — the round trip costs more than the work, and you can say by how much.
-3. **Judgment-dominated** — the outcome turns on judgment a spec cannot carry, or codex has failed the task twice. That is the senior worker, not Fable.
+3. **Judgment-dominated** — the outcome turns on judgment a spec cannot carry, or the lanes have failed the task three times. That is the senior worker, not Fable.
 4. **Review.**
 5. **Claude-only tooling** — licenses running the tool, not the implementation. Hand the result back to the lane.
 
@@ -24,7 +24,8 @@ worth delegating" but "is there a reason this cannot go to codex".
 |---|---|
 | Default worker (`luna_low` / `terra_low`) | `codex-implementer` → codex |
 | Deep worker (`terra_medium`) — narrow eligible retry | `codex-implementer` → codex |
-| Broad worker (`sol_medium`) — several interacting components, interface-heavy work, wide-search debugging | `codex-implementer` → codex |
+| Escalation worker (`neon_medium`) — after two failures | `codex-implementer` → Antigravity; unavailable → the lane reruns once as `sol_medium` |
+| Broad worker (`sol_medium`) — Neon's failover | `codex-implementer` → codex |
 | Senior worker (`claude_opus_high`) | `implementer`, with the router's `model` on the spawn |
 | Senior reviewer (`opus_review`) | `opus-reviewer`, read-only |
 | Frontier advisor (`consult_first`, `fable_review`) | `fable-advisor`, read-only; reframes the problem, never implements |
@@ -60,7 +61,7 @@ anyone implements; a replacement spec it returns is a new task (its failures
 start at zero), a patched spec keeps `prior_failures`. `--route <id>` records a choice of your own; the router
 refuses one that breaks a floor. Two choices are yours to make:
 
-- `--route sol_medium` when the work is broad rather than deep and has failed once (`sol_high` remains a legacy alias; refused on a first attempt).
+- `--route sol_medium` instead of the router's `neon_medium` after two failures (`sol_high` remains a legacy alias; refused before two failures).
 - `--route terra_medium` on a retry the router marks `terra_medium_eligible` (refused on a first attempt), when the
   failure was reasoning on a clear spec, not a missing requirement.
 
@@ -98,7 +99,7 @@ a lane with `git worktree remove`, never a checkout on the main tree.
 
 | Result | Do |
 |---|---|
-| Codex unavailable: quota, auth, network | `codex-lane.sh` already re-ran the lane once on Antigravity (`engine: agy`, Gemini 4 Hydrogen); treat its result like any lane's. Exit 3 means Antigravity was unavailable too: stop and report, with the reset time if given. Do not fail over to Claude silently — that spends the scarce quota exactly when the abundant one is gone. The user decides: wait, or authorise `failover-implementer`. |
+| Lane unavailable: quota, auth, network | `codex-lane.sh` already re-ran the lane once on the other engine (codex → Antigravity; `neon_medium` → `sol_medium`); treat its result like any lane's. Exit 3 means both were unavailable: stop and report, with the reset time if given. Do not fail over to Claude silently — that spends the scarce quota exactly when the abundant one is gone. The user decides: wait, or authorise `failover-implementer`. |
 | Timeout (exit 4) | Resume the same lane against the same worktree with a `RESUME` block from the reported handoff. Do not change lanes. |
 | `need_tool` (exit 8) | Run that one operation yourself and hand the result back. The lane keeps the task. |
 | `scope_blocked` (exit 9) | Strict scope needs the file its `reason:` names. Add it to Files (or change the spec) and re-run; not a model failure. |

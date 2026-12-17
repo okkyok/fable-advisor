@@ -18,7 +18,8 @@ Your prompt holds the spec and, beside it, `LANE_ARGS:` (the router's flags),
 `VERIFY:` (the acceptance command) and optionally `RESUME:`. Older callers may
 send `MODEL:`, `EFFORT:` and `ROUTE_ID:` lines instead; pass them as `--model`,
 `--effort` and `--route-id`. Use exactly the values given — model and effort are
-the caller's routing decision.
+the caller's routing decision. `--engine agy` in LANE_ARGS runs the same lane on
+Antigravity, and the report may name another model after a failover.
 
 Write the spec, with any `RESUME` block, to a fresh `mktemp` file, then run this
 as a Bash call with **`timeout: 600000`** (the lane's own clock is ~570 s and
@@ -38,7 +39,7 @@ failed and the report does not say why.
 |---|---|
 | 0 | `complete` |
 | 1 empty diff | `blocked` — codex produced nothing |
-| 3 | `unavailable` — codex and the Antigravity failover both could not run; quote the `status:` line (quota reset time included) |
+| 3 | `unavailable` — codex and Antigravity both could not run; quote the `status:` line (quota reset time included) |
 | 4 | `timeout` — the worktree is kept; copy the `handoff:` block into `RESUME` |
 | 5 | `blocked` — a bad call, Files outside one repo, or a required VERIFY missing; ask the caller to fix it |
 | 6 | `partial` — acceptance failed; include the output tail |

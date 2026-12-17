@@ -16,9 +16,10 @@ Route ids are stable names; the models behind them are configuration
     luna_low          default worker, low effort    mechanical, one file, verified, no risk
     terra_low         default worker                ordinary implementation (the default)
     terra_medium      deep worker                   narrow retry after one failure (gated)
-    sol_medium        broad worker                  several interacting components
+    neon_medium         escalation worker (agy)       two failures; unavailable -> sol_medium
+    sol_medium        broad worker                  neon_medium's failover, or the caller's choice after two failures
     sol_high          legacy alias for sol_medium
-    claude_opus_high  senior worker (implementer)   two failures, or judgment a spec cannot carry
+    claude_opus_high  senior worker (implementer)   three failures, or judgment a spec cannot carry
     Fable             frontier advisor: consult_first / fable_review, never implements
 
 Obvious cases are decided by rules in this file and never reach Jev. Only the
@@ -48,7 +49,7 @@ import threading
 import time
 import uuid
 
-POLICY_VERSION = "5.10.0"  # bump whenever routes, rules, floors, Jev options or lane semantics change
+POLICY_VERSION = "5.11.0"  # bump whenever routes, rules, floors, Jev options or lane semantics change
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENTS_DIR = os.path.join(os.path.dirname(HERE), "agents")
 sys.dont_write_bytecode = True  # importing jev_route must not litter the plugin directory
@@ -203,22 +204,23 @@ def high_risk(state):
 # --- routes -----------------------------------------------------------------------
 
 # Implementation routes. TIER orders them by cost for the risk floor only:
-# terra_medium and sol_medium share a tier because they are not a ladder —
-# terra_medium is depth on a narrow retry, sol_medium is breadth on integration work.
+# terra_medium, neon_medium and sol_medium share a tier: terra_medium is depth on a
+# narrow retry after one failure, the other two are the escalation after two
+# (neon_medium first; codex-lane.sh fails over to sol_medium when agy is unavailable).
 # `self` (the orchestrator does it) is outside the order: only a Claude-side
 # rule chooses it. Fable is not here at all: it is consulted (consult_first) or
 # reviews (fable_review), and never implements, so neither Jev nor a caller can
 # route to it.
-ROUTES = ("luna_low", "terra_low", "terra_medium", "sol_medium", "claude_opus_high")
+ROUTES = ("luna_low", "terra_low", "terra_medium", "neon_medium", "sol_medium", "claude_opus_high")
 ROUTE_ALIASES = {"sol_high": "sol_medium"}
-TIER = {"luna_low": 0, "terra_low": 1, "terra_medium": 2, "sol_medium": 2, "claude_opus_high": 3}
+TIER = {"luna_low": 0, "terra_low": 1, "terra_medium": 2, "neon_medium": 2, "sol_medium": 2, "claude_opus_high": 3}
+# What Jev may be offered. neon_medium and sol_medium need two failures, which is a
+# hard rule Jev never sees, so they are not here.
 ROUTE_OPTIONS = {
     "luna_low": "Mechanical, localized, fully specified change with clear verification; little reasoning needed.",
     "terra_low": "Ordinary well-specified implementation; the default route.",
     "terra_medium": "Narrow, clearly specified task with runnable verification that already failed once; "
                 "needs deeper reasoning on the same small scope, not more breadth.",
-    "sol_medium": "Broad or integration-heavy work: several interacting files or components, interface-heavy "
-                "implementation, or debugging with a wide search space.",
     "claude_opus_high": "Already failed, and what remains is a local judgment or trade-off a written spec "
                         "cannot pin down; the problem itself is understood.",
 }
@@ -269,6 +271,10 @@ def lane_for(route):
         "terra_medium": {"lane": "codex-implementer", "role": "deep_worker",
                          "model": os.environ["FABLE_CODEX_DEEP_MODEL"],
                          "effort": os.environ["FABLE_CODEX_DEEP_EFFORT"]},
+        # Same lane script, Antigravity engine: lane_args carries --engine agy.
+        "neon_medium": {"lane": "codex-implementer", "role": "escalation_worker", "engine": "agy",
+                      "model": os.environ["FABLE_NEON_MODEL"],
+                      "effort": os.environ["FABLE_NEON_EFFORT"]},
         "sol_medium": {"lane": "codex-implementer", "role": "broad_worker",
                      "model": os.environ["FABLE_CODEX_STRONG_MODEL"],
                      "effort": os.environ["FABLE_CODEX_STRONG_EFFORT"]},
@@ -317,7 +323,8 @@ def lane_args(record):
     if record.get("lane") != "codex-implementer":
         return None
     args = "--model %s --effort %s --route-id %s" % (record["model"], record["effort"], record["id"])
-    return (args + (" --strict-scope" if record.get("strict_scope") else "")
+    return (args + (" --engine " + record["engine"] if record.get("engine") else "")
+            + (" --strict-scope" if record.get("strict_scope") else "")
             + (" --require-verify" if record.get("verify_required") else ""))
 
 
@@ -328,9 +335,9 @@ def failures(s):
 def terra_medium_eligible(s):
     """terra_medium is a narrow retry, never a first attempt or a hard-task default.
 
-    One failure (two already pin claude_opus_high), a runnable verification, a
-    known and small file count, no breadth (multi_component, interface_change —
-    that is sol_medium's shape), no risk flag, and no sign the approach itself is
+    One failure (two already go to neon_medium), a runnable verification, a
+    known and small file count, no breadth (multi_component, interface_change),
+    no risk flag, and no sign the approach itself is
     wrong (that goes to a Fable consult, not to more reasoning on the same spec).
     """
     return (failures(s) == 1 and flag(s, "verification_available")
@@ -346,8 +353,8 @@ def deterministic_route(s):
         return "self", "context_bound", True
     if flag(s, "below_spawn_floor"):
         return "self", "below_spawn_floor", True
-    if failures(s) >= 2:
-        return "claude_opus_high", "failed_twice", True
+    if failures(s) >= 3:
+        return "claude_opus_high", "failed_three_times", True
     # The approach itself is in doubt: fable-advisor is consulted first (see
     # consult_reason) and the implementation stays with Opus until the consult
     # produces a new spec, which is then routed as a new decision.
@@ -357,6 +364,8 @@ def deterministic_route(s):
         return "claude_opus_high", "opus_failed", True
     if flag(s, "judgment_dominated"):
         return "claude_opus_high", "judgment_dominated", True
+    if failures(s) == 2:
+        return "neon_medium", "failed_twice", True
     if (flag(s, "mechanical") and s.get("file_count") is not None and s["file_count"] <= 1
             and flag(s, "verification_available") and failures(s) == 0
             and not high_risk(s) and not flag(s, "interface_change")
@@ -385,13 +394,16 @@ def consult_reason(s):
 def route_floor(s):
     """The cheapest route nothing — Jev or caller — may go below.
 
-    Two failures pin claude_opus_high. Anything that keeps a task off the
+    Three failures pin claude_opus_high; two pin the escalation tier (neon_medium,
+    sol_medium). Anything that keeps a task off the
     mechanical_one_file rule (a risk flag, a failure, no verification, an
     interface change, several components, an unknown size) also keeps Jev and
     the caller off luna_low.
     """
-    if failures(s) >= 2:
+    if failures(s) >= 3:
         return "claude_opus_high"
+    if failures(s) == 2:
+        return "sol_medium"
     if (high_risk(s) or failures(s) >= 1 or not flag(s, "verification_available")
             or flag(s, "interface_change") or flag(s, "multi_component") or s.get("file_count") is None):
         return "terra_low"
@@ -400,9 +412,9 @@ def route_floor(s):
 
 def below(route, floor):
     # `self` is outside the ranking: the orchestrator may take any task itself,
-    # except one that has already failed twice (that belongs to claude_opus_high).
+    # except one that has already failed twice (that belongs to the escalation routes).
     if route == "self":
-        return floor == "claude_opus_high"
+        return TIER[floor] >= TIER["sol_medium"]
     return route in TIER and TIER[route] < TIER[floor]
 
 
@@ -411,8 +423,8 @@ def route_refusal(route, s, floor):
     caller alike, so no confidence and no override gets past it."""
     if below(route, floor):
         return "below_risk_floor"
-    if route == "sol_medium" and failures(s) < 1:
-        return "sol_medium_first_attempt"
+    if route in ("neon_medium", "sol_medium") and failures(s) < 2:
+        return route + "_needs_two_failures"
     if route == "terra_medium" and not terra_medium_eligible(s):
         return "terra_medium_ineligible"
     return None
@@ -422,7 +434,7 @@ def jev_route_options(s, floor):
     """The routes Jev may pick from in the ambiguous middle.
 
     First attempts: terra_low (and luna_low when the floor allows). After one
-    failure: terra_low, sol_medium, claude_opus_high, and terra_medium when eligible.
+    failure: terra_low, claude_opus_high, and terra_medium when eligible.
     Two failures never reach Jev (hard rule), and Fable is never an option.
     """
     return {k: v for k, v in ROUTE_OPTIONS.items()
@@ -732,11 +744,12 @@ def cmd_route(args, text):
 
 
 def observed_route(model, effort):
-    """Exact configured codex route pair, or "unmapped" when not unique."""
+    """Exact configured lane route pair, or "unmapped" when not unique."""
     pairs = (
         ("luna_low", os.environ["FABLE_CODEX_LIGHT_MODEL"], "low"),
         ("terra_low", os.environ["FABLE_CODEX_DEFAULT_MODEL"], os.environ["FABLE_CODEX_DEFAULT_EFFORT"]),
         ("terra_medium", os.environ["FABLE_CODEX_DEEP_MODEL"], os.environ["FABLE_CODEX_DEEP_EFFORT"]),
+        ("neon_medium", os.environ["FABLE_NEON_MODEL"], os.environ["FABLE_NEON_EFFORT"]),
         ("sol_medium", os.environ["FABLE_CODEX_STRONG_MODEL"], os.environ["FABLE_CODEX_STRONG_EFFORT"]),
     )
     matches = [route for route, configured_model, configured_effort in pairs

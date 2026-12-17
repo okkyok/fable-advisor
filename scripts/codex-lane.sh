@@ -41,6 +41,11 @@
 # to $HOME and the repo (worktree, agy's state dirs and temp allowed). If agy is
 # unavailable too, the lane exits 3 as before.
 #
+# The other direction: a lane started on `--engine agy` (the router's neon_medium,
+# Gemini 4 Neon) whose agy is unavailable runs once more on codex with
+# FABLE_CODEX_STRONG_MODEL at FABLE_CODEX_STRONG_EFFORT (sol_medium). A lane
+# fails over at most once, whichever way it started.
+#
 # --files is the lane's expected scope. By default codex may also change a file
 # outside it when the objective needs it, provided its final message names the
 # file; such paths are applied, unnamed ones are not. --strict-scope (the
@@ -149,14 +154,32 @@ record_attempt() {
 }
 trap 'record_attempt $?' EXIT
 
-# Codex unavailable: record this attempt, then hand the same arguments to an agy
-# run (see the header). Returns only when the failover does not apply.
-agy_failover() {
-  [ "$ENGINE" = codex ] && [ "$FABLE_AGY_FAILOVER" = on ] || return 0
-  command -v agy >/dev/null 2>&1 && command -v sandbox-exec >/dev/null 2>&1 || return 0
-  echo "codex unavailable ($WHY) — failing over to Antigravity $FABLE_AGY_MODEL/$FABLE_AGY_EFFORT" >&2
+# Set only by failover()'s exec; unset so the acceptance command never inherits it.
+FAILED_OVER=${FABLE_LANE_FAILED_OVER:-}; unset FABLE_LANE_FAILED_OVER
+# Engine unavailable: record this attempt, then hand the same arguments to the
+# other engine (see the header). Returns only when the failover does not apply.
+failover() {
+  [ -z "$FAILED_OVER" ] || return 0
+  local engine model effort
+  if [ "$ENGINE" = codex ]; then
+    [ "$FABLE_AGY_FAILOVER" = on ] || return 0
+    command -v agy >/dev/null 2>&1 && command -v sandbox-exec >/dev/null 2>&1 || return 0
+    engine=agy model=$FABLE_AGY_MODEL effort=$FABLE_AGY_EFFORT
+  else
+    command -v codex >/dev/null 2>&1 || return 0
+    engine=codex model=$FABLE_CODEX_STRONG_MODEL effort=$FABLE_CODEX_STRONG_EFFORT
+  fi
+  echo "$ENGINE unavailable ($WHY) — failing over to $engine $model/$effort" >&2
   LANE_STATUS=unavailable; record_attempt 3; trap - EXIT
-  exec "$0" "${ORIG_ARGS[@]}" --engine agy --model "$FABLE_AGY_MODEL" --effort "$FABLE_AGY_EFFORT"
+  FABLE_LANE_FAILED_OVER=1 exec "$0" "${ORIG_ARGS[@]}" --engine "$engine" --model "$model" --effort "$effort"
+}
+# The LANE REPORT's engine line: always for agy, and for a codex that stands in for it.
+engine_line() {
+  if [ "$ENGINE" = agy ]; then
+    echo "  engine:   agy (Antigravity${FAILED_OVER:+ failover: codex was unavailable})"
+  elif [ -n "$FAILED_OVER" ]; then
+    echo "  engine:   codex (failover: Antigravity was unavailable)"
+  fi
 }
 [ -f "$SPEC" ] || { echo "--spec must be a readable file" >&2; exit 5; }
 [ -n "$FILES" ] || { echo "--files is required: the lane's expected scope" >&2; exit 5; }
@@ -216,13 +239,14 @@ fi
 if [ "$ENGINE" = codex ]; then
   command -v codex >/dev/null 2>&1 || {
     WHY="codex not found on PATH"
-    agy_failover
+    failover
     echo; echo "LANE REPORT"; echo "  status:   unavailable — codex not found on PATH"
     echo "  model:    $MODEL"; echo "  effort:   $EFFORT"
     exit 3; }
 else
   command -v agy >/dev/null 2>&1 && command -v sandbox-exec >/dev/null 2>&1 || {
     WHY="agy or sandbox-exec not found on PATH"
+    failover
     echo; echo "LANE REPORT"; echo "  status:   unavailable — $WHY"
     echo "  engine:   agy"; echo "  model:    $MODEL"; echo "  effort:   $EFFORT"
     exit 3; }
@@ -477,7 +501,7 @@ if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     WHY="network: codex could not reach the API — $cause"
     LANE_STATUS=unavailable
     cleanup
-    agy_failover
+    failover
     echo; echo "LANE REPORT"; echo "  status:   unavailable — $WHY"
     echo "  model:    $MODEL"; echo "  effort:   $EFFORT"; echo "  rc:       $rc (killed after ${TMO}s)"
     echo "  log:      $ERRLOG   (kept as evidence)"
@@ -488,7 +512,7 @@ if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
   detect_gates
   write_meta   # so apply still guards conflicts, scope and a required verification
   echo; echo "LANE REPORT"; echo "  status:   timeout after ${TMO}s"
-  [ "$ENGINE" = codex ] || echo "  engine:   agy (Antigravity failover)"
+  engine_line
   echo "  model:    $MODEL"; echo "  effort:   $EFFORT"
   echo "  worktree: $WT   (kept — resume this lane against it)"
   [ -z "$gates" ] || { echo "  QUALITY GATES (changed so far):"; printf '%s' "$gates" | sed '/^$/d; s/^/    /'; }
@@ -526,7 +550,7 @@ if { [ "$rc" -ne 0 ] || [ "$ENGINE" = agy ]; } && [ -z "$touched" ]; then
   if [ -n "$why" ]; then
     WHY=$why
     cleanup
-    agy_failover
+    failover
     echo; echo "LANE REPORT"; echo "  status:   unavailable — $why"
     echo "  model:    $MODEL"; echo "  effort:   $EFFORT"; echo "  rc:       $rc"
     echo "  log:      $ERRLOG   (kept as evidence)"
@@ -599,7 +623,7 @@ write_meta
 echo
 echo "LANE REPORT"
 echo "  repo:     $REPO"
-[ "$ENGINE" = codex ] || echo "  engine:   agy (Antigravity failover: codex was unavailable)"
+engine_line
 echo "  model:    $MODEL"
 echo "  effort:   $EFFORT"
 echo "  worktree: $WT"
