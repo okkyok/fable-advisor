@@ -103,7 +103,7 @@ a lane with `git worktree remove`, never a checkout on the main tree.
 
 | Result | Do |
 |---|---|
-| Lane unavailable: quota, auth, network | `codex-lane.sh` already re-ran the lane once on the other engine (codex → Antigravity; `neon_medium` → `sol_medium`); treat its result like any lane's. Exit 3 means both were unavailable: stop and report, with the reset time if given. Do not fail over to Claude silently — that spends the scarce quota exactly when the abundant one is gone. The user decides: wait, or authorise `failover-implementer`. |
+| Lane unavailable: quota, auth, network | `codex-lane.sh` already re-ran the lane on the next engine (codex → Antigravity → Hermes `hermes-builder`, local; `neon_medium` → `sol_medium`); treat its result like any lane's. A Hermes lane has no write sandbox: heed its main-repo WARN. Exit 3 means all were unavailable: stop and report, with the reset time if given. Do not fail over to Claude silently — that spends the scarce quota exactly when the abundant one is gone. The user decides: wait, or authorise `failover-implementer`. |
 | Timeout (exit 4) | Resume the same lane against the same worktree with a `RESUME` block from the reported handoff. Do not change lanes. |
 | `need_tool` (exit 8) | Run that one operation yourself and hand the result back. The lane keeps the task. |
 | `scope_blocked` (exit 9) | Strict scope needs the file its `reason:` names. Add it to Files (or change the spec) and re-run; not a model failure. |

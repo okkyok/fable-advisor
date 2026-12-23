@@ -12,7 +12,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 [ -n "${STUB_ARGV_DIR:-}" ] && { printf '%s\n' "$@" > "$STUB_ARGV_DIR/agy-argv.$$"; pwd -P > "$STUB_ARGV_DIR/agy-cwd.$$"; }
 case "${STUB_AGY:-fix}" in
-  quota)  echo "Error: You have exhausted your Gemini 4 Hydrogen quota. Try again in 2h." >&2; exit 1 ;;
+  quota)  echo "Error: You have exhausted your Gemini Helium quota. Try again in 2h." >&2; exit 1 ;;
   silent) echo "quota exceeded for this account" >&2; exit 0 ;;
   scopeneed) printf 'Stopped.\nSCOPE_NEED: tests/test_agy.py — asserts the old behaviour\n'; exit 0 ;;
 esac

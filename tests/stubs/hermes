@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Stub `hermes` for tests/run.sh. Records its argv (and cwd), then behaves per STUB_HERMES:
+#   fix (default): writes every path on the prompt's "Files:" line, relative to the cwd
+#   · provider / refused: the real CLI's refusals — message on stdout, exit 2, nothing
+#   written · escape: fix, plus a write to $STUB_ESCAPE outside the worktree
+set -u
+prompt=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [ "${args[i]}" = -z ] && prompt="${args[i+1]}"
+done
+[ -n "${STUB_ARGV_DIR:-}" ] && { printf '%s\n' "$@" > "$STUB_ARGV_DIR/hermes-argv.$$"; pwd -P > "$STUB_ARGV_DIR/hermes-cwd.$$"; }
+case "${STUB_HERMES:-fix}" in
+  provider) printf "Unknown provider 'omlx'. Check 'hermes model' for available providers.\n\nYour request was not processed.\n"; exit 2 ;;
+  refused)  echo "API call failed: Connection error."; exit 2 ;;
+  escape)   echo x > "$STUB_ESCAPE" ;;
+esac
+files=$(printf '%s\n' "$prompt" | sed -n 's/^Files: *//p' | tr ',' '\n')
+for f in $files; do
+  mkdir -p "$(dirname "$f")"; printf 'def add(a, b):\n    return a + b\n' > "$f"
+done
+echo "stub hermes: implemented ${files//$'\n'/ }"

@@ -16,7 +16,7 @@
 #                      [--model gpt-6.1-terra] [--effort low] [--repo <path>] [--timeout 570]
 #                      [--route-id <id from fable-route.py route>]
 #                      [--verify '<acceptance command>'] [--strict-scope] [--require-verify]
-#                      [--engine codex|agy] [--seed <p1,p2,...>]
+#                      [--engine codex|agy|hermes] [--seed <p1,p2,...>]
 #
 # Ignored dependencies: a worktree holds only tracked and untracked-but-not-
 # ignored files, so node_modules, .venv and vendor/bundle never arrive, and the
@@ -33,18 +33,26 @@
 # Antigravity failover: when codex is unavailable (the exit-3 cases below) and
 # FABLE_AGY_FAILOVER is on, `agy` and `sandbox-exec` are on PATH, the lane runs
 # once more with the same spec, scope and --verify on `--engine agy`
-# (FABLE_AGY_MODEL at FABLE_AGY_EFFORT: Gemini 4 Hydrogen by default) — the
+# (FABLE_AGY_MODEL at FABLE_AGY_EFFORT: Gemini Helium by default) — the
 # unmodified Antigravity CLI in headless mode, which the Antigravity Additional
 # Terms §6 permit as a tool/subagent of another harness. It is not Claude, so no
 # Claude quota is spent. agy's own --sandbox does not keep writes inside the
 # worktree, so the whole agy process runs under sandbox-exec with writes denied
-# to $HOME and the repo (worktree, agy's state dirs and temp allowed). If agy is
-# unavailable too, the lane exits 3 as before.
+# to $HOME and the repo (worktree, agy's state dirs and temp allowed).
+#
+# Hermes, the third and last candidate: when agy is unavailable too (or switched
+# off, or not installed) and FABLE_HERMES_FAILOVER is on, the lane runs once more
+# on `hermes -p $FABLE_HERMES_PROFILE` (hermes-builder, a local model). The profile
+# owns model and effort, so the ledger records the profile name and `default`.
+# NOT write-sandboxed: `hermes -z` is a client of a shared gateway daemon, and the
+# daemon does the writing, so sandbox-exec around the client would contain
+# nothing. The lane therefore never passes --yolo, and warns when the main repo
+# changed while it ran. If hermes is unavailable too, the lane exits 3.
 #
 # The other direction: a lane started on `--engine agy` (the router's neon_medium,
 # Gemini 4 Neon) whose agy is unavailable runs once more on codex with
-# FABLE_CODEX_STRONG_MODEL at FABLE_CODEX_STRONG_EFFORT (sol_medium). A lane
-# fails over at most once, whichever way it started.
+# FABLE_CODEX_STRONG_MODEL at FABLE_CODEX_STRONG_EFFORT (sol_medium), and stops
+# there. No engine runs twice in one lane.
 #
 # --files is the lane's expected scope. By default codex may also change a file
 # outside it when the objective needs it, provided its final message names the
@@ -123,8 +131,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$ENGINE" in
-  codex|agy) ;;
-  *) echo "--engine must be codex or agy (got '$ENGINE')" >&2; exit 5 ;;
+  codex|agy|hermes) ;;
+  *) echo "--engine must be codex, agy or hermes (got '$ENGINE')" >&2; exit 5 ;;
 esac
 case "$ROUTE_ID" in
   *[!A-Za-z0-9_-]*) echo "--route-id must be the id fable-route.py printed (got '$ROUTE_ID')" >&2; exit 5 ;;
@@ -154,29 +162,40 @@ record_attempt() {
 }
 trap 'record_attempt $?' EXIT
 
+# The engines already found unavailable, in order ("codex agy").
 # Set only by failover()'s exec; unset so the acceptance command never inherits it.
 FAILED_OVER=${FABLE_LANE_FAILED_OVER:-}; unset FABLE_LANE_FAILED_OVER
 # Engine unavailable: record this attempt, then hand the same arguments to the
-# other engine (see the header). Returns only when the failover does not apply.
+# next engine (see the header). Returns only when no failover applies.
 failover() {
-  [ -z "$FAILED_OVER" ] || return 0
-  local engine model effort
-  if [ "$ENGINE" = codex ]; then
-    [ "$FABLE_AGY_FAILOVER" = on ] || return 0
-    command -v agy >/dev/null 2>&1 && command -v sandbox-exec >/dev/null 2>&1 || return 0
-    engine=agy model=$FABLE_AGY_MODEL effort=$FABLE_AGY_EFFORT
-  else
-    command -v codex >/dev/null 2>&1 || return 0
-    engine=codex model=$FABLE_CODEX_STRONG_MODEL effort=$FABLE_CODEX_STRONG_EFFORT
+  local engine="" model effort
+  case "$ENGINE:$FAILED_OVER" in
+    codex:)
+      if [ "$FABLE_AGY_FAILOVER" = on ] && command -v agy >/dev/null 2>&1 && command -v sandbox-exec >/dev/null 2>&1; then
+        engine=agy model=$FABLE_AGY_MODEL effort=$FABLE_AGY_EFFORT
+      else
+        engine=hermes
+      fi ;;
+    agy:codex) engine=hermes ;;
+    agy:)
+      command -v codex >/dev/null 2>&1 || return 0
+      engine=codex model=$FABLE_CODEX_STRONG_MODEL effort=$FABLE_CODEX_STRONG_EFFORT ;;
+    *) return 0 ;;
+  esac
+  if [ "$engine" = hermes ]; then
+    [ "$FABLE_HERMES_FAILOVER" = on ] && command -v hermes >/dev/null 2>&1 || return 0
+    model=$FABLE_HERMES_PROFILE effort=default
   fi
   echo "$ENGINE unavailable ($WHY) — failing over to $engine $model/$effort" >&2
   LANE_STATUS=unavailable; record_attempt 3; trap - EXIT
-  FABLE_LANE_FAILED_OVER=1 exec "$0" "${ORIG_ARGS[@]}" --engine "$engine" --model "$model" --effort "$effort"
+  FABLE_LANE_FAILED_OVER="${FAILED_OVER:+$FAILED_OVER }$ENGINE" exec "$0" "${ORIG_ARGS[@]}" --engine "$engine" --model "$model" --effort "$effort"
 }
-# The LANE REPORT's engine line: always for agy, and for a codex that stands in for it.
+# The LANE REPORT's engine line: always for agy and hermes, and for a codex that stands in for it.
 engine_line() {
   if [ "$ENGINE" = agy ]; then
     echo "  engine:   agy (Antigravity${FAILED_OVER:+ failover: codex was unavailable})"
+  elif [ "$ENGINE" = hermes ]; then
+    echo "  engine:   hermes (local profile, no write sandbox${FAILED_OVER:+; failover: ${FAILED_OVER/ / and } unavailable})"
   elif [ -n "$FAILED_OVER" ]; then
     echo "  engine:   codex (failover: Antigravity was unavailable)"
   fi
@@ -195,11 +214,13 @@ fi
 # exists for Sol but means "automatic task delegation", which a lane must never
 # do (the spec forbids re-delegation), so it is rejected here rather than trusted
 # to the spec text.
+[ "$ENGINE" != hermes ] || EFFORT=default   # the profile decides
 case "$EFFORT" in
+  default) [ "$ENGINE" = hermes ] || { echo "--effort default is only for --engine hermes" >&2; exit 5; } ;;
   low|medium|high|xhigh|max) ;;
   *) echo "--effort must be one of low|medium|high|xhigh|max (got '$EFFORT')" >&2; exit 5 ;;
 esac
-# agy names a model per effort (gemini-4-hydrogen-high); its top tier is xhigh.
+# agy names a model per effort (gemini-helium-high); its top tier is xhigh.
 [ "$ENGINE" = codex ] || [ "$EFFORT" != max ] || { echo "--engine agy: effort max does not exist; use xhigh" >&2; exit 5; }
 case "$MODEL" in
   ""|*[!A-Za-z0-9._-]*) echo "--model must be a plain model slug (got '$MODEL')" >&2; exit 5 ;;
@@ -242,6 +263,12 @@ if [ "$ENGINE" = codex ]; then
     failover
     echo; echo "LANE REPORT"; echo "  status:   unavailable — codex not found on PATH"
     echo "  model:    $MODEL"; echo "  effort:   $EFFORT"
+    exit 3; }
+elif [ "$ENGINE" = hermes ]; then
+  command -v hermes >/dev/null 2>&1 || {
+    WHY="hermes not found on PATH"
+    echo; echo "LANE REPORT"; echo "  status:   unavailable — $WHY"
+    echo "  engine:   hermes"; echo "  profile:  $MODEL"
     exit 3; }
 else
   command -v agy >/dev/null 2>&1 && command -v sandbox-exec >/dev/null 2>&1 || {
@@ -467,10 +494,15 @@ if [ "$ENGINE" = agy ]; then
   SB="$SB(allow file-write* (subpath \"$H/.gemini\") (subpath \"$H/Library\") (subpath \"$H/.cache\") (subpath \"$H/.config\") (subpath \"$W\")${G:+ (subpath \"$(rp "$G")\")})"
   CMD=(sandbox-exec -p "$SB" agy --model "$MODEL-$EFFORT" --dangerously-skip-permissions
        --output-format text -p "$(cat "$PROMPT")")
+elif [ "$ENGINE" = hermes ]; then
+  CMD=(hermes -p "$MODEL" -z "$(cat "$PROMPT")")   # no --yolo: see the header
 fi
+# hermes has no write sandbox, so at least notice a main repo that moved.
+main_state() { { git -C "$REPO" status --porcelain; git -C "$REPO" diff HEAD; } 2>/dev/null | cksum || true; }
+MAIN0=""; [ "$ENGINE" != hermes ] || MAIN0=$(main_state)
 
 set +e
-if [ "$ENGINE" = agy ]; then
+if [ "$ENGINE" != codex ]; then
   ( cd "$WT" && ${T:+"$T" -k 10 "$TMO"} "${CMD[@]}" </dev/null >"$FINAL" 2>"$ERRLOG" )
 elif [ -n "$T" ]; then
   "$T" -k 10 "$TMO" "${CMD[@]}" < "$PROMPT" >"$ERRLOG" 2>&1
@@ -479,7 +511,10 @@ else
 fi
 rc=$?
 set -e
-# agy's final message is stdout; an empty one is no final message at all.
+if [ -n "$MAIN0" ] && [ "$MAIN0" != "$(main_state)" ]; then
+  echo "WARN: $REPO changed while the hermes lane ran (another session, or hermes writing outside its worktree) — check git status before applying"
+fi
+# agy's and hermes' final message is stdout; an empty one is no final message at all.
 [ "$ENGINE" = codex ] || [ -s "$FINAL" ] || rm -f "$FINAL"
 tail -n 20 "$ERRLOG" >&2 2>/dev/null || true
 
@@ -541,12 +576,19 @@ fi
 # prompt, and a spec about "authentication" or "rate limits" is not an outage.
 # agy gets the prompt as an argument and logs only stderr, which never echoes it,
 # so every line counts — and agy can exit 0 having done nothing.
+# hermes reports a turn it could not start (provider, gateway, endpoint) on stdout
+# with a non-zero exit, so its final message is searched as well.
 errline='^[[:space:]]*(\[[^]]*\][[:space:]]*)?([a-z_-]+[[:space:]])?(error|fatal):'
 [ "$ENGINE" = codex ] || errline='.'
 if { [ "$rc" -ne 0 ] || [ "$ENGINE" = agy ]; } && [ -z "$touched" ]; then
-  why=$(tail -n 40 "$ERRLOG" 2>/dev/null \
+  hermes_err=""
+  if [ "$ENGINE" = hermes ]; then
+    hermes_err=$(cat "$FINAL" "$ERRLOG" 2>/dev/null \
+      | grep -i -m1 -E 'unknown provider|without credentials|gateway (could not|is not|unavailable|does not)|connection (error|refused|failed)|could not connect|install state is not writable|profile.{0,60}(not found|does not exist)|request was not processed' || true)
+  fi
+  why=${hermes_err:-$(tail -n 40 "$ERRLOG" 2>/dev/null \
         | grep -iE "$errline" \
-        | grep -i -m1 -E 'usage limit|rate.?limit|quota|try again (at|in)|(status|http|error)[^0-9]{0,6}(401|403|429)|not logged in|log ?in required|please (log|sign) ?in|unauthori[sz]ed|authenticat|model.{0,60}(not (found|supported|available)|does not exist|unavailable|no access)|(unknown|invalid|unsupported) model' || true)
+        | grep -i -m1 -E 'usage limit|rate.?limit|quota|try again (at|in)|(status|http|error)[^0-9]{0,6}(401|403|429)|not logged in|log ?in required|please (log|sign) ?in|unauthori[sz]ed|authenticat|model.{0,60}(not (found|supported|available)|does not exist|unavailable|no access)|(unknown|invalid|unsupported) model' || true)}
   if [ -n "$why" ]; then
     WHY=$why
     cleanup

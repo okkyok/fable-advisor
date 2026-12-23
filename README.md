@@ -128,8 +128,10 @@ all as environment variables:
 | `FABLE_CODEX_DEEP_MODEL` | `gpt-6.1-terra` | the `terra_medium` model |
 | `FABLE_CODEX_DEEP_EFFORT` | `medium` | the `terra_medium` effort |
 | `FABLE_AGY_FAILOVER` | `on` | `on` \| `off`: codex unavailable (exit 3 cases) → the same lane runs once on Antigravity `agy` |
-| `FABLE_AGY_MODEL` | `gemini-4-hydrogen` | the Antigravity failover worker; `agy` gets `<model>-<effort>` |
+| `FABLE_AGY_MODEL` | `gemini-helium` | the Antigravity failover worker; `agy` gets `<model>-<effort>` |
 | `FABLE_AGY_EFFORT` | `high` | `low` \| `medium` \| `high` \| `xhigh` |
+| `FABLE_HERMES_FAILOVER` | `on` | `on` \| `off`: codex and Antigravity both unavailable → the same lane runs once on the local Hermes profile (no write sandbox) |
+| `FABLE_HERMES_PROFILE` | `hermes-builder` | the Hermes profile (`hermes -p`); it owns the model and effort |
 | `FABLE_NEON_MODEL` | `gemini-4-neon` | the `neon_medium` model, run on `agy` |
 | `FABLE_NEON_EFFORT` | `medium` | the `neon_medium` effort: `low` \| `medium` \| `high` \| `xhigh` |
 | `FABLE_SENIOR_MODEL` | `opus` | the senior worker (`claude_opus_high`) and senior reviewer (`opus_review`), passed as the spawn's `model` |
@@ -315,7 +317,7 @@ remove the Imajev shadow pieces — `imajev_start`/`imajev_finish`/`consult` in
 The `codex` lane additionally needs the [OpenAI Codex CLI](https://github.com/openai/codex)
 installed and authenticated. When codex is unavailable (missing, auth, quota,
 model access, network) and the Antigravity CLI `agy` plus `sandbox-exec` (macOS)
-are installed, the same lane runs once on Gemini 4 Hydrogen (see 6.3.0); otherwise
+are installed, the same lane runs once on Gemini Helium (see 6.3.0), then on the local Hermes profile (see 6.7.0); otherwise
 the lane reports `unavailable` and the caller reroutes. It never substitutes a Claude model.
 
 ## What ships
@@ -352,14 +354,34 @@ five-part spec — objective, files, interfaces, constraints, verification — a
 run the lane through `codex-lane.sh`; anything you leave out, the lane invents,
 and Files is the expected scope — an extra file lands only if the lane names it,
 and never under `strict_scope`. Codex *quota*
-exhaustion fails over once to Antigravity (Gemini 4 Hydrogen), never to Claude,
+exhaustion fails over once to Antigravity (Gemini Helium), then to a local Hermes profile, never to Claude,
 because failing over to Claude spends the scarce subscription exactly when the
-abundant one is unavailable (the `neon_medium` lane fails over the other way, to Sol); if Antigravity is unavailable too, the lane stops and reports.
+abundant one is unavailable (the `neon_medium` lane fails over the other way, to Sol); if those are unavailable too, the lane stops and reports.
 A codex *timeout* does not move lanes — it resumes against the same worktree.
 Review in proportion to blast radius — Opus for risk, Fable only when the
 review itself is contested — and before reviewing compute the *silence
 gap*: what the change should have touched minus what it did, because a diff shows
 what changed and never what should have changed and didn't.
+
+## 6.7.0
+
+**A local third candidate: codex → Gemini Helium → Hermes `hermes-builder`.** When
+codex and Antigravity are both unavailable, the lane runs once more as
+`hermes -p hermes-builder -z <prompt>` in a fresh worktree, with the same scope,
+`--verify`, acceptance and apply, under the same route id. Its ledger row carries
+the profile name as the model and `default` as the effort.
+
+- `FABLE_AGY_FAILOVER=off`, or no `agy`, skips straight to Hermes.
+  `FABLE_HERMES_FAILOVER=off` restores the two-engine chain.
+- `neon_medium` still fails over only to Sol.
+- *No write sandbox.* `hermes -z` is a client of a shared gateway daemon that does
+  the writing, so `sandbox-exec` cannot contain it. The lane omits `--yolo` and
+  warns when the main repo changed during the run; it cannot prevent that write.
+
+## 6.6.1
+
+**The codex failover worker is Gemini Helium.** `FABLE_AGY_MODEL` defaults to
+`gemini-helium` (was `gemini-4-hydrogen`); the effort stays `high`.
 
 ## 6.6.0
 

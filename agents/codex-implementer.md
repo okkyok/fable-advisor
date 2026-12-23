@@ -39,7 +39,7 @@ failed and the report does not say why.
 |---|---|
 | 0 | `complete` |
 | 1 empty diff | `blocked` — codex produced nothing |
-| 3 | `unavailable` — codex and Antigravity both could not run; quote the `status:` line (quota reset time included) |
+| 3 | `unavailable` — no engine could run (codex, then Antigravity, then the local Hermes profile); quote the `status:` line (quota reset time included) |
 | 4 | `timeout` — the worktree is kept; copy the `handoff:` block into `RESUME` |
 | 5 | `blocked` — a bad call, Files outside one repo, or a required VERIFY missing; ask the caller to fix it |
 | 6 | `partial` — acceptance failed; include the output tail |

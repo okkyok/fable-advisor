@@ -37,6 +37,8 @@ CODEXBIN="$T/bin-codex"; mkdir -p "$CODEXBIN"; ln -s "$ROOT/tests/stubs/codex" "
 AGYBIN="$T/bin-agy"; mkdir -p "$AGYBIN"
 ln -s "$ROOT/tests/stubs/agy" "$AGYBIN/agy"; ln -s "$ROOT/tests/stubs/sandbox-exec" "$AGYBIN/sandbox-exec"
 
+HERMESBIN="$T/bin-hermes"; mkdir -p "$HERMESBIN"; ln -s "$ROOT/tests/stubs/hermes" "$HERMESBIN/hermes"
+
 for v in $(env | sed -n 's/^\(ORCA_[A-Z_]*\)=.*/\1/p'); do unset "$v"; done   # a run inside Orca must not leak into the tests
 unset TYPESAFE_API_KEY AI_GATEWAY_API_KEY OPENROUTER_API_KEY JEV_API_KEY JEV_PROVIDER
 for v in $(env | sed -n 's/^\(FABLE_[A-Z_]*\)=.*/\1/p'); do unset "$v"; done
@@ -776,16 +778,16 @@ rfo=$(field "$(route off "$MIDDLE" --task "agy failover")" id)
 out=$(STUB_CODEX=quota PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-agy" --files src/agy.py --repo "$REPO" --route-id "$rfo" 2>/dev/null); rc=$?
 wt=$(awk '/worktree:/{print $2; exit}' <<<"$out")
 check "codex quota + agy on PATH -> the same lane succeeds on agy (rc 0)" '[ $rc -eq 0 ] && grep -q "engine:   agy" <<<"$out" && grep -q "stub agy: implemented src/agy.py" <<<"$out"' "$out"
-check "agy gets gemini-4-hydrogen-high, headless, and runs in the worktree" 'grep -qxF gemini-4-hydrogen-high "$STUB_ARGV_DIR"/agy-argv.* && grep -qxF -- -p "$STUB_ARGV_DIR"/agy-argv.* && [ "$(cat "$STUB_ARGV_DIR"/agy-cwd.*)" = "$(cd "$wt" && pwd -P)" ]'
+check "agy gets gemini-helium-high, headless, and runs in the worktree" 'grep -qxF gemini-helium-high "$STUB_ARGV_DIR"/agy-argv.* && grep -qxF -- -p "$STUB_ARGV_DIR"/agy-argv.* && [ "$(cat "$STUB_ARGV_DIR"/agy-cwd.*)" = "$(cd "$wt" && pwd -P)" ]'
 check "agy runs under sandbox-exec: writes to HOME and the repo denied, the worktree allowed" 'p=$(cat "$STUB_ARGV_DIR"/sandbox-profile.*); grep -qF "(deny file-write* (subpath \"$(cd "$HOME" && pwd -P)\") (subpath \"$(cd "$REPO" && pwd -P)\"))" <<<"$p" && grep -qF "(subpath \"$(cd "$wt" && pwd -P)\")" <<<"$p"'
 check "agy receives the harness prompt and spec via -p" 'grep -q "Files: src/agy.py" "$STUB_ARGV_DIR"/agy-argv.*'
 rows=$(grep "\"id\":\"$rfo\"" "$FABLE_LEDGER" | grep '"event":"attempt"')
-check "both attempts are recorded: codex unavailable, then agy ok" '[ "$(sed -n 1p <<<"$rows" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d[\"lane_status\"], d[\"model\"])")" = "unavailable gpt-6.1-terra" ] && [ "$(sed -n 2p <<<"$rows" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d[\"lane_status\"], d[\"model\"], d[\"effort\"])")" = "ok gemini-4-hydrogen high" ]' "$rows"
+check "both attempts are recorded: codex unavailable, then agy ok" '[ "$(sed -n 1p <<<"$rows" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d[\"lane_status\"], d[\"model\"])")" = "unavailable gpt-6.1-terra" ] && [ "$(sed -n 2p <<<"$rows" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d[\"lane_status\"], d[\"model\"], d[\"effort\"])")" = "ok gemini-helium high" ]' "$rows"
 "$S/codex-lane-apply.sh" --worktree "$wt" --repo "$REPO" --files src/agy.py --remove >/dev/null
 check "an agy lane lands through the same apply" '[ ! -e "$wt" ] && grep -q "return a + b" "$REPO/src/agy.py"'
 rm -f "$STUB_ARGV_DIR"/*
 out=$(STUB_CODEX=quota STUB_AGY=quota PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-agy2" --files src/agy2.py --repo "$REPO" 2>/dev/null); rc=$?
-check "agy unavailable too -> exit 3 naming agy, one failover only, no worktree left" '[ $rc -eq 3 ] && grep -q "Hydrogen quota" <<<"$out" && [ "$(ls "$STUB_ARGV_DIR"/agy-argv.* | wc -l | tr -d " ")" = 1 ] && [ "$(git -C "$REPO" worktree list | wc -l)" -eq "$n0" ]' "$out"
+check "agy unavailable too -> exit 3 naming agy, one failover only, no worktree left" '[ $rc -eq 3 ] && grep -q "Helium quota" <<<"$out" && [ "$(ls "$STUB_ARGV_DIR"/agy-argv.* | wc -l | tr -d " ")" = 1 ] && [ "$(git -C "$REPO" worktree list | wc -l)" -eq "$n0" ]' "$out"
 out=$(STUB_CODEX=quota STUB_AGY=silent PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-agy2" --files src/agy2.py --repo "$REPO" 2>/dev/null); rc=$?
 check "agy that exits 0 with a quota line and no work -> exit 3, not an empty diff" '[ $rc -eq 3 ]' "$out"
 rm -f "$STUB_ARGV_DIR"/*
@@ -815,6 +817,40 @@ out=$(FABLE_AGY_FAILOVER=off STUB_CODEX=quota PATH="$AGYBIN:$CODEXBIN:$BASE" "$S
 check "FABLE_AGY_FAILOVER=off -> exit 3 as before, agy never runs" '[ $rc -eq 3 ] && ! agy_ran' "$out"
 out=$(STUB_CODEX=crash PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-auth" --files src/calc.py --repo "$REPO" 2>/dev/null); rc=$?
 check "a codex task failure is not a failover (exit 1, agy never runs)" '[ $rc -eq 1 ] && ! agy_ran' "$out"
+
+echo "Hermes failover (codex and Antigravity unavailable)"
+spec src/her.py "$T/spec-her"; rm -f "$STUB_ARGV_DIR"/*
+ALL3="$HERMESBIN:$AGYBIN:$CODEXBIN:$BASE"
+her() { "$S/codex-lane.sh" --spec "$T/spec-her" --files src/her.py --repo "$REPO" "$@" 2>/dev/null; }
+hermes_ran() { ls "$STUB_ARGV_DIR"/hermes-argv.* >/dev/null 2>&1; }
+rhe=$(field "$(route off "$MIDDLE" --task "hermes failover")" id)
+nw=$(git -C "$REPO" worktree list | wc -l)
+out=$(STUB_CODEX=quota STUB_AGY=quota PATH="$ALL3" her --route-id "$rhe" --verify 'test -f src/her.py'); rc=$?
+wt=$(awk '/worktree:/{print $2; exit}' <<<"$out")
+check "codex and agy unavailable -> the lane succeeds on hermes, acceptance included" '[ $rc -eq 0 ] && grep -q "engine:   hermes (.*codex and agy unavailable" <<<"$out" && grep -q "verify:   pass" <<<"$out"' "$out"
+check "hermes gets -p hermes-builder and the spec via -z, no --yolo, in the worktree" 'f=$(ls "$STUB_ARGV_DIR"/hermes-argv.*); [ "$(sed -n 1,3p "$f" | tr "\n" " ")" = "-p hermes-builder -z " ] && grep -q "Files: src/her.py" "$f" && ! grep -qx -- --yolo "$f" && [ "$(cat "$STUB_ARGV_DIR"/hermes-cwd.*)" = "$(cd "$wt" && pwd -P)" ]'
+check "attempts are recorded in order: codex, Helium, hermes" '[ "$(grep "\"event\":\"attempt\"" "$FABLE_LEDGER" | grep "$rhe" | python3 -c "import json,sys; print(*[d[\"lane_status\"]+\":\"+d[\"model\"] for d in map(json.loads,sys.stdin)])")" = "unavailable:gpt-6.1-terra unavailable:gemini-helium ok:hermes-builder" ]'
+check "a clean hermes run does not warn about the main repo" '! grep -q "^WARN" <<<"$out"' "$out"
+drop "$out"; rm -f "$STUB_ARGV_DIR"/*
+out=$(STUB_CODEX=quota PATH="$ALL3" her); rc=$?
+check "agy available -> hermes never runs" '[ $rc -eq 0 ] && agy_ran && ! hermes_ran' "$out"
+drop "$out"; rm -f "$STUB_ARGV_DIR"/*
+for m in provider refused; do
+  out=$(STUB_CODEX=quota STUB_AGY=quota STUB_HERMES=$m PATH="$ALL3" her); rc=$?
+  check "hermes unavailable too ($m) -> exit 3 with its reason, each engine once, no worktree left" '[ $rc -eq 3 ] && grep -qiE "unavailable — .*(unknown provider|connection error)" <<<"$out" && [ "$(ls "$STUB_ARGV_DIR"/hermes-argv.* | wc -l | tr -d " ")" = 1 ] && [ "$(ls "$STUB_ARGV_DIR"/agy-argv.* | wc -l | tr -d " ")" = 1 ] && [ "$(git -C "$REPO" worktree list | wc -l)" -eq "$nw" ]' "$out"
+  rm -f "$STUB_ARGV_DIR"/*
+done
+out=$(FABLE_HERMES_FAILOVER=off STUB_CODEX=quota STUB_AGY=quota PATH="$ALL3" her); rc=$?
+check "FABLE_HERMES_FAILOVER=off -> exit 3 after agy" '[ $rc -eq 3 ] && agy_ran && ! hermes_ran' "$out"
+rm -f "$STUB_ARGV_DIR"/*
+out=$(FABLE_AGY_FAILOVER=off STUB_CODEX=quota PATH="$ALL3" her); rc=$?
+check "FABLE_AGY_FAILOVER=off -> straight to hermes" '[ $rc -eq 0 ] && hermes_ran && ! agy_ran' "$out"
+drop "$out"; rm -f "$STUB_ARGV_DIR"/*
+out=$(STUB_AGY=quota STUB_CODEX=quota PATH="$ALL3" neon); rc=$?
+check "neon_medium: Sol stays its only failover" '[ $rc -eq 3 ] && ! hermes_ran' "$out"
+out=$(STUB_HERMES=escape STUB_ESCAPE="$REPO/escaped.txt" STUB_CODEX=quota STUB_AGY=quota PATH="$ALL3" her); rc=$?
+check "hermes writing into the main repo is reported" 'grep -q "^WARN: .*changed while the hermes lane ran" <<<"$out"' "$out"
+drop "$out"; rm -f "$REPO/escaped.txt" "$STUB_ARGV_DIR"/*
 
 echo "Empty-diff reasons (NEED_TOOL / SCOPE_NEED) and log retention"
 att() { grep "\"id\":\"$1\"" "$FABLE_LEDGER" | grep '"event":"attempt"' | tail -n 1; }
