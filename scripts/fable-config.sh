@@ -32,8 +32,10 @@
 # and agents/opus-reviewer.md. The router reads those pins into the ledger, so
 # switching high -> medium is one line there and the report compares both.
 : "${FABLE_AGY_FAILOVER:=on}"                # on | off: codex unavailable -> one agy run (codex-lane.sh)
-: "${FABLE_AGY_MODEL:=gemini-4-hydrogen}"      # Antigravity failover worker; agy appends -<effort>
+: "${FABLE_AGY_MODEL:=gemini-helium}"          # Antigravity failover worker; agy appends -<effort>
 : "${FABLE_AGY_EFFORT:=high}"                  # low | medium | high | xhigh
+: "${FABLE_HERMES_FAILOVER:=on}"             # on | off: codex and agy unavailable -> one hermes run (no write sandbox)
+: "${FABLE_HERMES_PROFILE:=hermes-builder}"    # Hermes profile; it owns the model (local-main on oMLX) and effort
 : "${FABLE_NEON_MODEL:=gemini-4-neon}"          # escalation worker (neon_medium) on agy; agy appends -<effort>
 : "${FABLE_NEON_EFFORT:=medium}"               # the neon_medium effort: low | medium | high | xhigh
 : "${FABLE_SENIOR_MODEL:=opus}"                # senior worker (claude_opus_high) and senior reviewer (opus_review)
@@ -72,6 +74,7 @@ export FABLE_CODEX_DEFAULT_MODEL FABLE_CODEX_DEFAULT_EFFORT FABLE_CODEX_LIGHT_MO
        FABLE_CODEX_STRONG_MODEL FABLE_CODEX_STRONG_EFFORT \
        FABLE_CODEX_DEEP_MODEL FABLE_CODEX_DEEP_EFFORT \
        FABLE_AGY_FAILOVER FABLE_AGY_MODEL FABLE_AGY_EFFORT \
+       FABLE_HERMES_FAILOVER FABLE_HERMES_PROFILE \
        FABLE_NEON_MODEL FABLE_NEON_EFFORT \
        FABLE_SENIOR_MODEL FABLE_FRONTIER_MODEL \
        FABLE_LEDGER FABLE_JEV_MODE FABLE_JEV_MIN_CONFIDENCE FABLE_JEV_TIMEOUT FABLE_JEV_BACKEND \
