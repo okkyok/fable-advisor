@@ -200,6 +200,27 @@ engine_line() {
     echo "  engine:   codex (failover: Antigravity was unavailable)"
   fi
 }
+# A bare empty diff: warn when this model/effort had 3 or more in its last 20 lanes
+# (this one included) — a codex CLI or model regression, not a bad spec. Reads only.
+empty_streak() {
+  python3 -I - "$FABLE_LEDGER" "$MODEL" "$EFFORT" "$(codex --version 2>/dev/null)" 2>/dev/null <<'PY' || true
+import json, sys
+text, rows, i, dec = open(sys.argv[1], encoding="utf-8").read(), [], 0, json.JSONDecoder()
+while (i := text.find("{", i)) >= 0:   # one line may hold several objects
+    try:
+        row, i = dec.raw_decode(text, i)
+    except ValueError:
+        i += 1
+        continue
+    if (row.get("event") == "attempt" and row.get("lane_status") != "unavailable"
+            and [row.get("model"), row.get("effort")] == sys.argv[2:4]):
+        rows.append(row["lane_status"])
+n = rows[-19:].count("empty_diff") + 1
+if n >= 3:
+    print(f"  WARN:     {n} of the last {len(rows[-19:]) + 1} {sys.argv[2]}/{sys.argv[3]} lanes were empty"
+          f" — suspect a codex regression ({sys.argv[4] or 'version unknown'})")
+PY
+}
 [ -f "$SPEC" ] || { echo "--spec must be a readable file" >&2; exit 5; }
 [ -n "$FILES" ] || { echo "--files is required: the lane's expected scope" >&2; exit 5; }
 if [ -n "$REQ" ] && [ -z "$VERIFY" ]; then
@@ -709,7 +730,8 @@ if [ -z "$touched" ]; then
     SCOPE_NEED:*) WHY=$need LANE_STATUS=scope_blocked erc=9
                   echo "  status:   scope_blocked — strict scope stopped the lane. Widen Files with this path, or change the spec."
                   echo "  reason:   $need" ;;
-    *)            echo "  status:   empty diff — the lane produced nothing. Treat as failure." ;;
+    *)            echo "  status:   empty diff — the lane produced nothing. Treat as failure."
+                  empty_streak ;;
   esac
   [ ! -f "$WT.final-message" ] || echo "  final:    $WT.final-message   (kept)"
   echo "  log:      $ERRLOG   (kept)"
