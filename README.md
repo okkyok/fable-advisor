@@ -363,6 +363,16 @@ review itself is contested — and before reviewing compute the *silence
 gap*: what the change should have touched minus what it did, because a diff shows
 what changed and never what should have changed and didn't.
 
+## 6.8.1
+
+**The product's models are the user's choice.** An orchestrator had to pick a
+"different model" for a verification step, copied the default from the codex
+config into the spec, and nobody was asked: the router was told only "second
+model", and `fable-advisor` was never consulted. The Spec section of the skill now
+says to ask before a spec fixes a model or paid service that neither the user nor
+the project's docs named. This is guidance, not a gate; a project that needs
+enforcement should check an approved list in code.
+
 ## 6.8.0
 
 **Repeated empty diffs raise a warning.** From 2026-12-16 to 12-23, 60 of 389
