@@ -81,6 +81,12 @@ Ignored dependencies (`node_modules`, `.venv`, `vendor/bundle`) are linked into
 the lane and it has no network: never ask a worker to install packages. Pass
 other ignored files it needs (a data file, a local config) with `--seed`.
 
+A model or paid service the *product* will call is the user's choice. If neither
+the user nor the project's docs named it, ask before the spec fixes it; when
+nobody can answer, stop and report the candidates. A CLI's configured default,
+the router's silence (it sees only what you declare) and a `fable-advisor`
+recommendation are not approval. Lane models stay the router's.
+
 ## Running a codex lane
 
 Spawn `codex-implementer` with the spec plus `LANE_ARGS:` (from the router) and
