@@ -363,6 +363,20 @@ review itself is contested — and before reviewing compute the *silence
 gap*: what the change should have touched minus what it did, because a diff shows
 what changed and never what should have changed and didn't.
 
+## 6.8.0
+
+**Repeated empty diffs raise a warning.** From 2026-12-16 to 12-23, 60 of 389
+`terra_low` lanes (excluding `unavailable`) ended as a bare `empty_diff`. The onset
+matched the update from codex 0.177.4 to 0.178.0 (1 of 80 lanes before it that day,
+7 of 27 after). Whether 0.180.0 fixed it is unproven: a 40-lane comparison
+of 0.179.0 and 0.180.0 on a synthetic task produced no empty diff on either.
+
+- On a bare empty diff, the LANE REPORT prints a `WARN:` line with the codex version
+  when 3 or more of the last 20 lanes of that model and effort were empty, this one
+  included. `unavailable` lanes are not counted.
+- It only reads the ledger. The lane is not re-run, and its exit code stays 1.
+- Replayed on the ledger, this rule fires on the 14th lane after that update.
+
 ## 6.7.0
 
 **A local third candidate: codex → Gemini Helium → Hermes `hermes-builder`.** When

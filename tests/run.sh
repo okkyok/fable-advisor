@@ -869,6 +869,19 @@ rem=$(field "$(route off "$MIDDLE" --task "empty")" id)
 out=$(STUB_CODEX=nothing "$S/codex-lane.sh" --spec "$T/spec1" --files src/calc.py --repo "$REPO" --route-id "$rem" 2>/dev/null); rc=$?
 a=$(att "$rem")
 check "a bare empty diff stays exit 1 / empty_diff, keeps its log, and records the final line" '[ $rc -eq 1 ] && [ -f "$(awk "/log:/{print \$2; exit}" <<<"$out")" ] && [ "$(field "$a" lane_status)" = empty_diff ] && [ "$(field "$a" reason)" = done ]' "$out $a"
+# Three empty diffs in the last 20 lanes of one model/effort: a regression warning, never a retry.
+el="$T/empty-ledger.jsonl"
+row() { printf '{"event":"attempt","id":"%s","lane_status":"%s","model":"%s","effort":"low"}' "$1" "$2" "$3"; }
+elane() { FABLE_LEDGER="$el" STUB_CODEX=nothing "$S/codex-lane.sh" --spec "$T/spec1" --files src/calc.py --repo "$REPO" --route-id "$1" --model gpt-6.1-terra --effort low 2>/dev/null; }
+{ row a empty_diff gpt-6.1-terra; row b empty_diff other-model; echo; row c unavailable gpt-6.1-terra; echo; } > "$el"
+out=$(elane e1); rc=$?
+check "two empty diffs in the window: no regression warning" '[ $rc -eq 1 ] && ! grep -q "WARN:.*lanes were empty" <<<"$out"' "$out"
+out=$(elane e2); rc=$?
+check "the third empty diff warns, counts objects sharing a line, and still exits 1" '[ $rc -eq 1 ] && grep -q "WARN:.*3 of the last 3 gpt-6.1-terra/low lanes were empty" <<<"$out"' "$out"
+check "an empty diff is never re-run by the lane" '[ "$(grep -c "\"id\": *\"e2\"" "$el")" -eq 1 ]' "$(cat "$el")"
+{ row a empty_diff gpt-6.1-terra; echo; row b empty_diff gpt-6.1-terra; echo; for k in {1..19}; do row "k$k" ok gpt-6.1-terra; echo; done; } > "$el"
+out=$(elane e3)
+check "empty diffs older than the last 20 lanes do not warn" '! grep -q "WARN:.*lanes were empty" <<<"$out"' "$out"
 rag=$(field "$(route off "$MIDDLE" --task "agy scope need")" id)
 out=$(STUB_CODEX=quota STUB_AGY=scopeneed PATH="$AGYBIN:$CODEXBIN:$BASE" "$S/codex-lane.sh" --spec "$T/spec-agy2" --files src/agy2.py --repo "$REPO" --strict-scope --route-id "$rag" 2>/dev/null); rc=$?
 a=$(att "$rag")
